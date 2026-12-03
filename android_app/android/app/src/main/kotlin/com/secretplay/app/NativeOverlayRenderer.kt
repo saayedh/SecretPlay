@@ -97,7 +97,8 @@ object NativeOverlayRenderer {
         return try {
             val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
             val km = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-            !pm.isInteractive || km.isKeyguardLocked
+            val screenOff = !pm.isInteractive
+            screenOff || km.isKeyguardLocked
         } catch (_: Exception) {
             false
         }
