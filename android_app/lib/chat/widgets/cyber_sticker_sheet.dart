@@ -72,7 +72,7 @@ class CyberStickerSheet extends StatelessWidget {
   const CyberStickerSheet({
     super.key,
     required this.isFa,
-    this.initialFlashOnScreen = false,
+    this.initialFlashOnScreen = true,
     this.onCreateSignature,
   });
 

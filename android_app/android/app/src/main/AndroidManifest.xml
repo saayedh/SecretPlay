@@ -26,10 +26,25 @@
     <!-- In-App APK Auto-Update Installer -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- True Outside-App & Lock-Screen Floating Overlays + 24/7 Background Delivery -->
+    <!-- True Outside-App & Lock-Screen Floating Overlays + Smart Per-App Scope + 24/7 Background Delivery -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- Package visibility for Smart Per-App Overlay Picker & Home Launcher detection (Android 11+) -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
+    </queries>
 
     <!-- Camera for QR pairing -->
     <uses-permission android:name="android.permission.CAMERA" />
@@ -66,6 +81,19 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+
+        <!-- Zero-Permission Translucent Lock-Screen & Pop-Up Hologram Activity -->
+        <activity
+            android:name=".HologramPopupActivity"
+            android:exported="false"
+            android:theme="@style/HologramPopupTheme"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:hardwareAccelerated="true"
+            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|locale|layoutDirection|density|uiMode" />
 
         <meta-data
             android:name="flutterEmbedding"

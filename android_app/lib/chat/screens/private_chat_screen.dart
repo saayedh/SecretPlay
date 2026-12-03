@@ -58,6 +58,9 @@ class PrivateChatScreen extends ConsumerStatefulWidget {
 
   @override
   ConsumerState<PrivateChatScreen> createState() => _PrivateChatScreenState();
+
+  /// True while PrivateChatScreen is mounted in foreground so app-level Inbox avoids duplicate overlays.
+  static bool isChatScreenActive = false;
 }
 
 class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
@@ -94,6 +97,7 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
   @override
   void initState() {
     super.initState();
+    PrivateChatScreen.isChatScreenActive = true;
     _connectionStatus = ref.read(wsClientProvider).status;
     AutoLockService().addLockListener(_onAutoLock);
     AutoLockService().setStandbyServiceEnabled(true);
@@ -109,6 +113,7 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
 
   @override
   void dispose() {
+    PrivateChatScreen.isChatScreenActive = false;
     AutoLockService().removeLockListener(_onAutoLock);
     _uiCountdownTick?.cancel();
     _peerTypingResetTimer?.cancel();
@@ -659,6 +664,11 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
     if (_peerDeviceId != null && _peerDeviceId!.isNotEmpty && _peerDeviceId != 'peer') {
       return _peerDeviceId;
     }
+    final sessionPeer = ref.read(chatSessionProvider.notifier).currentPeerDeviceId;
+    if (sessionPeer != null && sessionPeer.isNotEmpty && sessionPeer != 'peer') {
+      _peerDeviceId = sessionPeer;
+      return _peerDeviceId;
+    }
     if (widget.activeContact != null) {
       final lookedUp = await RelayDirectoryService.lookupBySecretNumber(
         widget.activeContact!.contactId,
@@ -677,6 +687,12 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                 );
           }
         }
+        return _peerDeviceId;
+      }
+    } else {
+      final savedPeer = await ref.read(keystoreProvider).getPeerDeviceId();
+      if (savedPeer != null && savedPeer.isNotEmpty && savedPeer != 'peer') {
+        _peerDeviceId = savedPeer;
         return _peerDeviceId;
       }
     }
@@ -997,7 +1013,11 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
   Future<void> _openStickerSheet() async {
     setState(() => _showAttachDock = false);
     final isFa = ref.read(appLocaleProvider) == AppLang.fa;
-    final res = await GhostStickerStudio.show(context, isFa: isFa);
+    final res = await GhostStickerStudio.show(
+      context,
+      isFa: isFa,
+      initialFlashOnScreen: true,
+    );
     if (res == null) return;
     if (res.signaturePngBase64 != null && res.signaturePngBase64!.isNotEmpty) {
       await _sendWithAutoLookup(
@@ -1588,6 +1608,26 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                                     contentPadding: const EdgeInsets.symmetric(
                                       horizontal: 16,
                                       vertical: 11,
+                                    ),
+                                    suffixIcon: IconButton(
+                                      tooltip: s.tr(
+                                        'فلش پیام روی صفحه مخاطب ⚡',
+                                        'Flash message on partner screen ⚡',
+                                      ),
+                                      icon: Icon(
+                                        Icons.bolt_rounded,
+                                        color: _sendNextTextAsFlash
+                                            ? const Color(0xFFFF007A)
+                                            : Colors.white38,
+                                        size: 21,
+                                      ),
+                                      onPressed: () {
+                                        HapticFeedback.selectionClick();
+                                        setState(() {
+                                          _sendNextTextAsFlash =
+                                              !_sendNextTextAsFlash;
+                                        });
+                                      },
                                     ),
                                     border: OutlineInputBorder(
                                       borderRadius: BorderRadius.circular(24),

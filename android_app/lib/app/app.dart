@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
+import '../contacts/contact_model.dart';
 import '../core/constants.dart';
 import '../core/relay_directory_service.dart';
 import '../core/theme.dart';
@@ -16,7 +18,9 @@ import '../ghost_touch/stickers/ghost_sticker_painter.dart';
 import '../security/auto_lock_service.dart';
 import '../security/keystore_service.dart';
 import '../game/screens/game_home_screen.dart';
-import '../chat/screens/private_chat_screen.dart' show wsClientProvider;
+import '../chat/screens/private_chat_screen.dart'
+    show PrivateChatScreen, wsClientProvider;
+import '../networking/websocket_client.dart' show ConnectionStatus;
 
 class SecretPlayApp extends ConsumerStatefulWidget {
   const SecretPlayApp({super.key});
@@ -57,13 +61,45 @@ class _SecretPlayAppState extends ConsumerState<SecretPlayApp> with WidgetsBindi
 
   Future<void> _initGlobalStandbyAndInbox() async {
     try {
-      final devId = await KeystoreService().getOrCreateDeviceId();
+      final ks = KeystoreService();
+      final devId = await ks.getOrCreateDeviceId();
       if (_disposed || devId.isEmpty) return;
       _myDeviceId = devId;
+
+      // Silently register existing identity in Relay Directory right on app launch
+      // (even before PIN unlock) so partner's lookup & Inbox push succeed immediately!
+      unawaited(_silentRegisterExistingIdentity(ks, devId));
+
       if (!kIsWeb) {
+        try {
+          final notifStatus = await Permission.notification.status;
+          if (notifStatus.isDenied) {
+            unawaited(Permission.notification.request());
+          }
+        } catch (_) {}
         await _autoLockService.configureNativeStandbyEngine(deviceId: devId);
       }
       _connectInboxWebSocket();
+    } catch (_) {}
+  }
+
+  Future<void> _silentRegisterExistingIdentity(
+    KeystoreService ks,
+    String devId,
+  ) async {
+    try {
+      final pubKey = await ks.getIdentityPublicKey();
+      if (pubKey == null || pubKey.isEmpty) return;
+      var secretNum = await ks.getMySecretNumber();
+      if (secretNum == null || secretNum.isEmpty) {
+        secretNum = SecretContact.deriveMySecretNumber('$devId:$pubKey');
+        await ks.saveMySecretNumber(secretNum);
+      }
+      await RelayDirectoryService.registerIdentity(
+        deviceId: devId,
+        secretNumber: secretNum,
+        publicKeyBase64: pubKey,
+      );
     } catch (_) {}
   }
 
@@ -125,27 +161,40 @@ class _SecretPlayAppState extends ConsumerState<SecretPlayApp> with WidgetsBindi
     try {
       final map = jsonDecode(raw) as Map<String, dynamic>;
       if (map['type'] != 'inbox_event') return;
+
+      // When the app is backgrounded on Android, StealthStandbyService handles native
+      // smart-scope rendering & ACKs the event directly.
+      final life = WidgetsBinding.instance.lifecycleState;
+      final isAppForeground = kIsWeb ||
+          life == null ||
+          life == AppLifecycleState.resumed ||
+          life == AppLifecycleState.inactive;
+      if (!isAppForeground || !mounted) return;
+
       final eventId = map['eventId'] as String? ?? '';
       if (eventId.isNotEmpty) {
         if (_seenInboxEventIds.contains(eventId)) return;
-        if (_seenInboxEventIds.length > 100) {
+        if (_seenInboxEventIds.length > 120) {
           _seenInboxEventIds.remove(_seenInboxEventIds.first);
         }
         _seenInboxEventIds.add(eventId);
+        try {
+          _inboxChannel?.sink.add(jsonEncode({
+            'type': 'inbox_ack',
+            'eventId': eventId,
+          }));
+        } catch (_) {}
       }
 
       final eventType = map['eventType'] as String? ?? '';
-      // If Android Native System Overlay is active, it already renders on top of all screens!
-      bool nativeOverlayHandlesIt = false;
-      if (!kIsWeb) {
-        final status = await _autoLockService.checkOverlayAndBatteryStatus();
-        nativeOverlayHandlesIt = status['canDrawOverlays'] == true;
-      }
+      // Avoid duplicate overlay if PrivateChatScreen is actively open AND connected to peer room
+      final chatHandlesLive = PrivateChatScreen.isChatScreenActive &&
+          ref.read(wsClientProvider).status == ConnectionStatus.peerOnline;
+      if (chatHandlesLive) return;
 
       final prefs = GhostTouchPreferencesService.instance.current;
 
       if (eventType == 'heartbeat_pulse' || eventType == 'reaction_burst') {
-        if (nativeOverlayHandlesIt || !mounted) return;
         final meta = eventType == 'reaction_burst'
             ? GhostReactionMeta.of(map['reactionType'] as String?)
             : GhostReactionMeta.megaHeart;
@@ -161,7 +210,6 @@ class _SecretPlayAppState extends ConsumerState<SecretPlayApp> with WidgetsBindi
           if (mounted) setState(() => _globalReactionMeta = null);
         });
       } else if (eventType == 'stealth_ping') {
-        if (nativeOverlayHandlesIt || !mounted) return;
         if (prefs.vibrateEnabled) {
           _autoLockService.triggerHeartbeatVibration();
         }
@@ -171,7 +219,6 @@ class _SecretPlayAppState extends ConsumerState<SecretPlayApp> with WidgetsBindi
           if (mounted) setState(() => _globalStealthBannerText = null);
         });
       } else if (eventType == 'flash_hologram') {
-        if (nativeOverlayHandlesIt || !mounted) return;
         if (prefs.vibrateEnabled) {
           _autoLockService.triggerHeartbeatVibration();
         }

@@ -500,6 +500,26 @@ export class SecretPlaySessionRelay extends DurableObject<Env> {
         timestamp: now,
       };
       const serialized = JSON.stringify(envelope);
+      // Always persist to SQLite inbox_events (with 12h TTL & cap 40) BEFORE sending over
+      // WebSocket: mobile half-open sockets silently swallow sock.send() during LTE/Wi-Fi
+      // switches or Android Doze without throwing. Events are cleared on client inbox_ack.
+      let persisted = false;
+      try {
+        this.ctx.storage.sql.exec(
+          `DELETE FROM inbox_events WHERE created_at < ?;`,
+          now - 43_200_000
+        );
+        this.ctx.storage.sql.exec(
+          `DELETE FROM inbox_events WHERE id NOT IN (SELECT id FROM inbox_events ORDER BY id DESC LIMIT 39);`
+        );
+        this.ctx.storage.sql.exec(
+          `INSERT OR IGNORE INTO inbox_events (event_id, payload_json, created_at) VALUES (?, ?, ?);`,
+          envelope.eventId,
+          serialized,
+          now
+        );
+        persisted = true;
+      } catch {}
       let delivered = 0;
       let sockets: WebSocket[] = [];
       try {
@@ -511,24 +531,12 @@ export class SecretPlaySessionRelay extends DurableObject<Env> {
           delivered++;
         } catch {}
       }
-      if (delivered === 0) {
-        try {
-          this.ctx.storage.sql.exec(
-            `DELETE FROM inbox_events WHERE created_at < ?;`,
-            now - 43_200_000
-          );
-          this.ctx.storage.sql.exec(
-            `DELETE FROM inbox_events WHERE id NOT IN (SELECT id FROM inbox_events ORDER BY id DESC LIMIT 29);`
-          );
-          this.ctx.storage.sql.exec(
-            `INSERT OR IGNORE INTO inbox_events (event_id, payload_json, created_at) VALUES (?, ?, ?);`,
-            envelope.eventId,
-            serialized,
-            now
-          );
-        } catch {}
-      }
-      return Response.json({ ok: true, delivered, queued: delivered === 0 });
+      return Response.json({
+        ok: true,
+        eventId: envelope.eventId,
+        delivered,
+        queued: persisted,
+      });
     }
 
     // Personal Device Inbox 24/7 WebSocket Upgrade
@@ -541,21 +549,21 @@ export class SecretPlaySessionRelay extends DurableObject<Env> {
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server, ['inbox']);
       try {
+        this.ctx.storage.sql.exec(
+          `DELETE FROM inbox_events WHERE created_at < ?;`,
+          now - 43_200_000
+        );
         server.send(JSON.stringify({ type: 'inbox_ready', version: 1, timestamp: now }));
         const rows = [
           ...this.ctx.storage.sql.exec(
-            `SELECT id, payload_json FROM inbox_events WHERE created_at > ? ORDER BY id ASC LIMIT 30;`,
+            `SELECT id, payload_json FROM inbox_events WHERE created_at > ? ORDER BY id ASC LIMIT 40;`,
             now - 43_200_000
           ),
         ] as unknown as { id: number; payload_json: string }[];
-        if (rows.length > 0) {
-          const maxId = rows[rows.length - 1].id;
-          for (const row of rows) {
-            try {
-              server.send(row.payload_json);
-            } catch {}
-          }
-          this.ctx.storage.sql.exec(`DELETE FROM inbox_events WHERE id <= ?;`, maxId);
+        for (const row of rows) {
+          try {
+            server.send(row.payload_json);
+          } catch {}
         }
       } catch {}
       return new Response(null, { status: 101, webSocket: client });
@@ -622,6 +630,29 @@ export class SecretPlaySessionRelay extends DurableObject<Env> {
       case 'ping':
         this.handlePing(ws);
         break;
+
+      case 'inbox_ack': {
+        const ackMsg = parsed as unknown as { eventId?: string; eventIds?: unknown[] };
+        try {
+          if (typeof ackMsg.eventId === 'string' && ackMsg.eventId.length > 0) {
+            this.ctx.storage.sql.exec(
+              `DELETE FROM inbox_events WHERE event_id = ?;`,
+              ackMsg.eventId
+            );
+          }
+          if (Array.isArray(ackMsg.eventIds)) {
+            for (const eid of ackMsg.eventIds) {
+              if (typeof eid === 'string' && eid.length > 0) {
+                this.ctx.storage.sql.exec(
+                  `DELETE FROM inbox_events WHERE event_id = ?;`,
+                  eid
+                );
+              }
+            }
+          }
+        } catch {}
+        break;
+      }
 
       case 'auth':
         await this.handleAuth(ws, parsed as AuthMessage);
@@ -1714,14 +1745,14 @@ export class SecretPlaySessionRelay extends DurableObject<Env> {
     if (path === '/internal-admin/version' && request.method === 'GET') {
       const cfg = this.getAdminConfig();
       return Response.json({
-        latestVersion: cfg.latest_version || '2.1.1',
-        latestBuild: cfg.latest_build || 10,
+        latestVersion: cfg.latest_version || '2.2.0',
+        latestBuild: cfg.latest_build || 11,
         downloadUrl:
           cfg.download_url ||
-          'https://github.com/saayedh/SecretPlay/releases/download/v1.0.0/app-arm64-v8a-release.apk',
+          'https://github.com/saayedh/SecretPlay/releases/latest/download/app-arm64-v8a-release.apk',
         releaseNotes:
           cfg.release_notes ||
-          'نسخه ۲.۱ SecretPlay (Ghost Touch Complete): لایه‌های طراحی و ۲۸ شکل وکتور، رنگ متن و تزئینات کارت، افکت ۸سبکی واقعی روی صفحه قفل، واکنش‌های متمایز و افکت صوتی!',
+          'نسخه ۲.۲ SecretPlay (Smart Ghost Touch): نمایش هوشمند استیکر و پیام روی صفحه بدون اجبار مجوز تمام برنامه‌ها + انتخاب برنامه‌های مجاز + تحویل تضمینی Inbox!',
         timestamp: now,
       });
     }

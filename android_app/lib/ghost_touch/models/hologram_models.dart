@@ -181,6 +181,57 @@ extension FlashCardTemplateExt on FlashCardTemplate {
 
 enum OverlayPosition { top, center, bottom }
 
+enum GhostDisplayScope {
+  smartScreen,
+  selectedApps,
+  allApps,
+}
+
+extension GhostDisplayScopeExt on GhostDisplayScope {
+  String get nativeValue {
+    switch (this) {
+      case GhostDisplayScope.smartScreen:
+        return 'smart_screen';
+      case GhostDisplayScope.selectedApps:
+        return 'selected_apps';
+      case GhostDisplayScope.allApps:
+        return 'all_apps';
+    }
+  }
+
+  String label(bool isFa) {
+    switch (this) {
+      case GhostDisplayScope.smartScreen:
+        return isFa
+            ? 'هوشمند: صفحه قفل و پاپ‌آپ (بدون مجوز همه برنامه‌ها)'
+            : 'Smart: Lock Screen & Pop-Up (No All-Apps Permission)';
+      case GhostDisplayScope.selectedApps:
+        return isFa
+            ? 'فقط روی برنامه‌های انتخابی من + صفحه قفل'
+            : 'Only Selected Apps + Lock Screen';
+      case GhostDisplayScope.allApps:
+        return isFa
+            ? 'شناور روی تمام برنامه‌ها'
+            : 'Floating Over All Apps';
+    }
+  }
+
+  static GhostDisplayScope parse(String? raw) {
+    switch (raw) {
+      case 'selectedApps':
+      case 'selected_apps':
+        return GhostDisplayScope.selectedApps;
+      case 'allApps':
+      case 'all_apps':
+        return GhostDisplayScope.allApps;
+      case 'smartScreen':
+      case 'smart_screen':
+      default:
+        return GhostDisplayScope.smartScreen;
+    }
+  }
+}
+
 enum CardBorderEffect { glow, doublePrism, pulse, minimal }
 
 enum CardFontStyle { modern, serif, mono, display }
@@ -333,6 +384,8 @@ class GhostTouchPreferences {
   final bool soundEnabled;
   final double effectIntensity;
   final bool reducedMotion;
+  final GhostDisplayScope displayScope;
+  final List<String> allowedOverlayPackages;
   final List<String> favoriteStickerIds;
   final List<String> recentStickerIds;
   final List<SignatureSticker> signatureStickers;
@@ -345,6 +398,8 @@ class GhostTouchPreferences {
     this.soundEnabled = true,
     this.effectIntensity = 0.85,
     this.reducedMotion = false,
+    this.displayScope = GhostDisplayScope.smartScreen,
+    this.allowedOverlayPackages = const [],
     this.favoriteStickerIds = const ['love_glowing_heart', 'presence_miss_you', 'cosmic_galaxy_portal'],
     this.recentStickerIds = const [],
     this.signatureStickers = const [],
@@ -358,6 +413,8 @@ class GhostTouchPreferences {
     bool? soundEnabled,
     double? effectIntensity,
     bool? reducedMotion,
+    GhostDisplayScope? displayScope,
+    List<String>? allowedOverlayPackages,
     List<String>? favoriteStickerIds,
     List<String>? recentStickerIds,
     List<SignatureSticker>? signatureStickers,
@@ -370,6 +427,9 @@ class GhostTouchPreferences {
       soundEnabled: soundEnabled ?? this.soundEnabled,
       effectIntensity: effectIntensity ?? this.effectIntensity,
       reducedMotion: reducedMotion ?? this.reducedMotion,
+      displayScope: displayScope ?? this.displayScope,
+      allowedOverlayPackages:
+          allowedOverlayPackages ?? this.allowedOverlayPackages,
       favoriteStickerIds: favoriteStickerIds ?? this.favoriteStickerIds,
       recentStickerIds: recentStickerIds ?? this.recentStickerIds,
       signatureStickers: signatureStickers ?? this.signatureStickers,
@@ -384,6 +444,8 @@ class GhostTouchPreferences {
         'soundEnabled': soundEnabled,
         'effectIntensity': effectIntensity,
         'reducedMotion': reducedMotion,
+        'displayScope': displayScope.name,
+        'allowedOverlayPackages': allowedOverlayPackages,
         'favoriteStickerIds': favoriteStickerIds,
         'recentStickerIds': recentStickerIds,
         'signatureStickers': signatureStickers.map((s) => s.toJson()).toList(),
@@ -391,6 +453,11 @@ class GhostTouchPreferences {
 
   factory GhostTouchPreferences.fromJson(Map<String, dynamic> json) {
     final posStr = json['position'] as String? ?? 'center';
+    final allowedPkgs = (json['allowedOverlayPackages'] as List<dynamic>?)
+            ?.map((e) => e.toString().trim())
+            .where((s) => s.isNotEmpty)
+            .toList() ??
+        const [];
     final favs = (json['favoriteStickerIds'] as List<dynamic>?)
             ?.map((e) => e.toString())
             .toList() ??
@@ -416,6 +483,8 @@ class GhostTouchPreferences {
       soundEnabled: json['soundEnabled'] != false,
       effectIntensity: ((json['effectIntensity'] as num?)?.toDouble() ?? 0.85).clamp(0.2, 1.0),
       reducedMotion: json['reducedMotion'] == true,
+      displayScope: GhostDisplayScopeExt.parse(json['displayScope'] as String?),
+      allowedOverlayPackages: allowedPkgs,
       favoriteStickerIds: favs,
       recentStickerIds: recs,
       signatureStickers: sigs,
@@ -429,6 +498,8 @@ class GhostTouchPreferences {
         'soundEnabled': soundEnabled,
         'effectIntensity': effectIntensity,
         'reducedMotion': reducedMotion,
+        'displayScope': displayScope.nativeValue,
+        'allowedOverlayPackages': allowedOverlayPackages,
       };
 }
 

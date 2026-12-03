@@ -21,6 +21,7 @@ class ChatSessionNotifier extends StateNotifier<List<EphemeralChatMessage>> {
 
   String? _myDeviceId;
   String? _peerDeviceId;
+  String? get currentPeerDeviceId => _peerDeviceId;
   String? _peerPublicKeyBase64;
   SimpleKeyPair? _myIdentityKeyPair;
   String _currentRoomToken = 'default';

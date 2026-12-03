@@ -15,6 +15,10 @@ import '../../security/keystore_service.dart';
 import '../../security/screens/security_settings_screen.dart';
 import '../../chat/screens/private_chat_screen.dart';
 import '../../game/screens/game_home_screen.dart';
+import '../../ghost_touch/ghost_touch_theme.dart';
+import '../../ghost_touch/models/hologram_models.dart';
+import '../../ghost_touch/stickers/ghost_sticker_painter.dart';
+import '../../ghost_touch/stickers/ghost_sticker_studio.dart';
 import '../../security/auto_lock_service.dart';
 import '../contact_model.dart';
 
@@ -36,13 +40,13 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
   String _myPublicKey = '';
   List<SecretContact> _contacts = [];
   bool _isLoading = true;
-  bool _canDrawOverlays = true;
   bool _ignoringBattery = true;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    GhostTouchPreferencesService.instance.load();
     _initMyIdentityAndContacts();
   }
 
@@ -66,7 +70,6 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
     final st = await AutoLockService().checkOverlayAndBatteryStatus();
     if (mounted) {
       setState(() {
-        _canDrawOverlays = st['canDrawOverlays'] == true;
         _ignoringBattery = st['ignoringBatteryOptimizations'] == true;
       });
     }
@@ -126,6 +129,83 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
                         '🤫 Stealth online ping pushed to ${contact.alias}!',
                       ))
                 : s.tr('خطا در ارسال اعلان', 'Failed to push alert'),
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _sendQuickStickerHologram(SecretContact contact) async {
+    final s = S(ref.read(appLocaleProvider));
+    final res = await GhostStickerStudio.show(
+      context,
+      isFa: s.isFa,
+      initialFlashOnScreen: true,
+    );
+    if (res == null || !mounted) return;
+
+    String? targetDeviceId = contact.peerDeviceId;
+    if (targetDeviceId == null || targetDeviceId.isEmpty) {
+      final found = await RelayDirectoryService.lookupBySecretNumber(contact.contactId);
+      if (found != null) {
+        targetDeviceId = found['deviceId'];
+        final idx = _contacts.indexWhere((c) => c.contactId == contact.contactId);
+        if (idx >= 0) {
+          _contacts[idx] = _contacts[idx].copyWith(
+            peerDeviceId: targetDeviceId,
+            peerPublicKey: found['publicKey'] ?? _contacts[idx].peerPublicKey,
+          );
+          await _persistContacts(_contacts);
+        }
+      }
+    }
+    if (!mounted) return;
+    if (targetDeviceId == null || targetDeviceId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            s.tr(
+              'مخاطب هنوز یک بار وارد برنامه نشده است!',
+              'Partner has not opened the app once yet.',
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+
+    final pngB64 = (res.signaturePngBase64 != null &&
+            res.signaturePngBase64!.isNotEmpty)
+        ? res.signaturePngBase64
+        : await GhostStickerArtwork.renderStickerToPngBase64(res.sticker.ghostDef);
+
+    final ok = await RelayDirectoryService.pushInboxEvent(
+      recipientDeviceId: targetDeviceId,
+      senderDeviceId: _myDeviceId,
+      eventType: 'flash_hologram',
+      emoji: res.sticker.emoji,
+      title: res.signatureName ??
+          (s.isFa ? res.sticker.titleFa : res.sticker.titleEn),
+      body: s.isFa ? res.sticker.titleFa : res.sticker.titleEn,
+      colorHex: GhostPalette.toHex(res.sticker.neonColor),
+      mediaBase64: pngB64,
+      flashSeconds: res.durationSec,
+      roomToken: contact.roomToken,
+      hologramStyle: res.hologramStyle.name,
+      stickerId: res.sticker.id,
+    );
+    HapticFeedback.mediumImpact();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+            ok
+                ? s.tr(
+                    '✨ استیکر هولوگرافیک مستقیم به صفحه ${contact.alias} ارسال شد!',
+                    '✨ Hologram sticker sent to ${contact.alias}\'s screen!',
+                  )
+                : s.tr('خطا در ارسال استیکر', 'Failed to push sticker'),
           ),
         ),
       );
@@ -757,121 +837,158 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
                       ),
                     ),
 
-                    // Native Out-of-App Floating Overlay & 24/7 Background Delivery Banner (Android)
-                    if (!kIsWeb && (!_canDrawOverlays || !_ignoringBattery))
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                        child: Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            gradient: const LinearGradient(
-                              colors: [Color(0xFF281229), Color(0xFF17132B)],
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                            ),
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
-                              color: const Color(0xFFFF007A).withOpacity(0.55),
-                            ),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  const Icon(Icons.layers_rounded,
-                                      color: Color(0xFFFF007A), size: 18),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      s.tr(
-                                        '⚡ نمایش قلبک، نقاشی و اعلانات بیرون از برنامه و صفحه قفل',
-                                        '⚡ Show Floating Heartbeats & Sketches Outside App',
-                                      ),
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                    // Smart Zero-Permission Hologram Status & Per-App Scope Bar (Android)
+                    if (!kIsWeb)
+                      ValueListenableBuilder<GhostTouchPreferences>(
+                        valueListenable: GhostTouchPreferencesService.instance.notifier,
+                        builder: (context, gtPrefs, _) {
+                          final scopeSubtitle = gtPrefs.displayScope ==
+                                  GhostDisplayScope.selectedApps
+                              ? s.tr(
+                                  '🎯 نمایش هوشمند روی ${gtPrefs.allowedOverlayPackages.length} برنامه انتخابی + صفحه قفل',
+                                  '🎯 Smart overlay on ${gtPrefs.allowedOverlayPackages.length} selected apps + Lock Screen',
+                                )
+                              : (gtPrefs.displayScope == GhostDisplayScope.allApps
+                                  ? s.tr(
+                                      '🌐 حالت شناور روی همه برنامه‌ها فعال است',
+                                      '🌐 Floating over all apps enabled',
+                                    )
+                                  : s.tr(
+                                      '✨ نمایش هوشمند صفحه قفل و پاپ‌آپ فعال است (بدون نیاز به مجوز همه برنامه‌ها)',
+                                      '✨ Smart Lock-Screen & Pop-Up active (No all-apps permission needed)',
+                                    ));
+                          return Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
                               ),
-                              const SizedBox(height: 8),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 6,
+                              decoration: BoxDecoration(
+                                gradient: const LinearGradient(
+                                  colors: [Color(0xFF141829), Color(0xFF101322)],
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                ),
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: const Color(0xFF00E5FF).withOpacity(0.35),
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  if (!_canDrawOverlays)
-                                    ElevatedButton.icon(
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: const Color(0xFFFF007A),
-                                        foregroundColor: Colors.white,
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 10, vertical: 6),
-                                        minimumSize: Size.zero,
-                                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.auto_awesome_rounded,
+                                        color: Color(0xFF00FFA3),
+                                        size: 17,
                                       ),
-                                      icon: const Icon(Icons.picture_in_picture_alt_rounded,
-                                          size: 14),
-                                      label: Text(
-                                        s.tr('نمایش روی همه برنامه‌ها', 'Allow Overlay'),
-                                        style: const TextStyle(fontSize: 11),
-                                      ),
-                                      onPressed: () =>
-                                          AutoLockService().requestOverlayPermission(),
-                                    ),
-                                  if (!_ignoringBattery)
-                                    ElevatedButton.icon(
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: const Color(0xFF00FFA3),
-                                        foregroundColor: Colors.black,
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 10, vertical: 6),
-                                        minimumSize: Size.zero,
-                                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                      ),
-                                      icon: const Icon(Icons.battery_charging_full_rounded,
-                                          size: 14),
-                                      label: Text(
-                                        s.tr('اجرای دائم پس‌زمینه', '24/7 Background'),
-                                        style: const TextStyle(fontSize: 11),
-                                      ),
-                                      onPressed: () => AutoLockService()
-                                          .requestIgnoreBatteryOptimizations(),
-                                    ),
-                                  OutlinedButton(
-                                    style: OutlinedButton.styleFrom(
-                                      side: const BorderSide(color: Color(0xFF00E5FF)),
-                                      foregroundColor: const Color(0xFF00E5FF),
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 10, vertical: 6),
-                                      minimumSize: Size.zero,
-                                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                    ),
-                                    onPressed: () async {
-                                      final messenger = ScaffoldMessenger.of(context);
-                                      final ok =
-                                          await AutoLockService().testOverlayHeartbeat();
-                                      if (!ok && mounted) {
-                                        messenger.showSnackBar(
-                                          SnackBar(
-                                            content: Text(s.tr(
-                                              'ابتدا مجوز «نمایش روی همه برنامه‌ها» را فعال کنید.',
-                                              'Enable Overlay permission first.',
-                                            )),
+                                      const SizedBox(width: 7),
+                                      Expanded(
+                                        child: Text(
+                                          scopeSubtitle,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w700,
                                           ),
-                                        );
-                                      }
-                                    },
-                                    child: const Text('تست ❤️‍🔥',
-                                        style: TextStyle(fontSize: 11)),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    children: [
+                                      OutlinedButton.icon(
+                                        style: OutlinedButton.styleFrom(
+                                          side: const BorderSide(
+                                              color: Color(0xFFFF3D9A)),
+                                          foregroundColor:
+                                              const Color(0xFFFF3D9A),
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 10, vertical: 5),
+                                          minimumSize: Size.zero,
+                                          tapTargetSize:
+                                              MaterialTapTargetSize.shrinkWrap,
+                                        ),
+                                        icon: const Icon(
+                                            Icons.favorite_rounded,
+                                            size: 13),
+                                        label: Text(
+                                          s.tr('تست زنده ✨', 'Live Test ✨'),
+                                          style: const TextStyle(fontSize: 11),
+                                        ),
+                                        onPressed: () {
+                                          AutoLockService().testOverlayHeartbeat();
+                                        },
+                                      ),
+                                      OutlinedButton.icon(
+                                        style: OutlinedButton.styleFrom(
+                                          side: const BorderSide(
+                                              color: Color(0xFF00E5FF)),
+                                          foregroundColor:
+                                              const Color(0xFF00E5FF),
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 10, vertical: 5),
+                                          minimumSize: Size.zero,
+                                          tapTargetSize:
+                                              MaterialTapTargetSize.shrinkWrap,
+                                        ),
+                                        icon: const Icon(Icons.tune_rounded,
+                                            size: 13),
+                                        label: Text(
+                                          s.tr(
+                                            'انتخاب برنامه‌های مجاز',
+                                            'Allowed Apps',
+                                          ),
+                                          style: const TextStyle(fontSize: 11),
+                                        ),
+                                        onPressed: () {
+                                          Navigator.of(context).push(
+                                            MaterialPageRoute(
+                                              builder: (_) =>
+                                                  const SecuritySettingsScreen(),
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                      if (!_ignoringBattery)
+                                        ElevatedButton.icon(
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor:
+                                                const Color(0xFF00FFA3),
+                                            foregroundColor: Colors.black,
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 10, vertical: 5),
+                                            minimumSize: Size.zero,
+                                            tapTargetSize: MaterialTapTargetSize
+                                                .shrinkWrap,
+                                          ),
+                                          icon: const Icon(
+                                            Icons.battery_charging_full_rounded,
+                                            size: 13,
+                                          ),
+                                          label: Text(
+                                            s.tr(
+                                              'پس‌زمینه دائم',
+                                              '24/7 Active',
+                                            ),
+                                            style: const TextStyle(fontSize: 11),
+                                          ),
+                                          onPressed: () => AutoLockService()
+                                              .requestIgnoreBatteryOptimizations(),
+                                        ),
+                                    ],
                                   ),
                                 ],
                               ),
-                            ],
-                          ),
-                        ),
+                            ),
+                          );
+                        },
                       ),
 
                     // Direct Dial / Search Input
@@ -1039,6 +1156,22 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
                                                 ),
                                               ],
                                             ),
+                                          ),
+                                          IconButton(
+                                            visualDensity: VisualDensity.compact,
+                                            padding: EdgeInsets.zero,
+                                            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                            icon: const Icon(
+                                              Icons.auto_awesome_rounded,
+                                              color: Color(0xFF00E5FF),
+                                              size: 19,
+                                            ),
+                                            tooltip: s.tr(
+                                              'ارسال استیکر هولوگرافیک روی صفحه مخاطب ✨',
+                                              'Send Hologram Sticker to Screen ✨',
+                                            ),
+                                            onPressed: () =>
+                                                _sendQuickStickerHologram(contact),
                                           ),
                                           IconButton(
                                             visualDensity: VisualDensity.compact,

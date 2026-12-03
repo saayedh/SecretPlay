@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../../chat/chat_message.dart';
 import '../../cryptography/crypto_service.dart';
@@ -16,7 +17,8 @@ class SecuritySettingsScreen extends StatefulWidget {
   State<SecuritySettingsScreen> createState() => _SecuritySettingsScreenState();
 }
 
-class _SecuritySettingsScreenState extends State<SecuritySettingsScreen> {
+class _SecuritySettingsScreenState extends State<SecuritySettingsScreen>
+    with WidgetsBindingObserver {
   final KeystoreService _keystore = KeystoreService();
   final CryptoService _crypto = CryptoService();
   String? _deviceId;
@@ -25,12 +27,43 @@ class _SecuritySettingsScreenState extends State<SecuritySettingsScreen> {
   String? _peerPubKey;
   bool _biometricsEnabled = true;
   bool _hasDuressPin = false;
+  bool _canDrawOverlays = false;
+  bool _hasUsageAccess = false;
+  bool _canUseFullScreenIntent = true;
+  bool _ignoringBattery = true;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     GhostTouchPreferencesService.instance.load();
     _loadKeys();
+    _refreshSmartDisplayPermissions();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshSmartDisplayPermissions();
+    }
+  }
+
+  Future<void> _refreshSmartDisplayPermissions() async {
+    if (kIsWeb) return;
+    final st = await AutoLockService().checkOverlayAndBatteryStatus();
+    if (!mounted) return;
+    setState(() {
+      _canDrawOverlays = st['canDrawOverlays'] == true;
+      _hasUsageAccess = st['hasUsageAccess'] == true;
+      _canUseFullScreenIntent = st['canUseFullScreenIntent'] != false;
+      _ignoringBattery = st['ignoringBatteryOptimizations'] == true;
+    });
   }
 
   Future<void> _loadKeys() async {
@@ -411,6 +444,8 @@ class _SecuritySettingsScreenState extends State<SecuritySettingsScreen> {
                   ],
                 ),
                 const SizedBox(height: 8),
+                _buildSmartDisplayScopeSection(prefs, svc),
+                const Divider(color: Colors.white12, height: 22),
                 const Text(
                   'سبک پیش‌فرض هولوگرام:',
                   style: TextStyle(color: Colors.white70, fontSize: 12),
@@ -521,6 +556,422 @@ class _SecuritySettingsScreenState extends State<SecuritySettingsScreen> {
               ],
             ),
           ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSmartDisplayScopeSection(
+    GhostTouchPreferences prefs,
+    GhostTouchPreferencesService svc,
+  ) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0E1222),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: GhostPalette.electricCyan.withOpacity(0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.shield_moon_rounded,
+                color: GhostPalette.neonGreen,
+                size: 18,
+              ),
+              const SizedBox(width: 7),
+              const Expanded(
+                child: Text(
+                  'حالت هوشمند نمایش استیکر و پیام روی صفحه:',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 12.5,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () {
+                  AutoLockService().testOverlayHeartbeat();
+                },
+                icon: const Icon(
+                  Icons.bolt_rounded,
+                  color: GhostPalette.neonPink,
+                  size: 16,
+                ),
+                label: const Text(
+                  'تست روی صفحه',
+                  style: TextStyle(
+                    color: GhostPalette.neonPink,
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ...GhostDisplayScope.values.map((scope) {
+            final selected = prefs.displayScope == scope;
+            final desc = scope == GhostDisplayScope.smartScreen
+                ? 'نمایش مستقیم روی صفحه قفل، صفحه اصلی و پاپ‌آپ شفاف بدون اجبار مجوز «نمایش روی تمام برنامه‌ها»'
+                : (scope == GhostDisplayScope.selectedApps
+                    ? 'نمایش شناور فقط روی برنامه‌هایی که خودتان مجوز داده‌اید + صفحه قفل'
+                    : 'نمایش شناور روی تمام برنامه‌های باز گوشی (به جز هنگام مکالمه تلفنی)');
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => svc.update(prefs.copyWith(displayScope: scope)),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? GhostPalette.electricCyan.withOpacity(0.14)
+                        : Colors.white.withOpacity(0.03),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: selected
+                          ? GhostPalette.electricCyan
+                          : Colors.white12,
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        selected
+                            ? Icons.radio_button_checked_rounded
+                            : Icons.radio_button_off_rounded,
+                        size: 18,
+                        color: selected
+                            ? GhostPalette.electricCyan
+                            : Colors.white38,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              scope.label(true),
+                              style: TextStyle(
+                                color: selected ? Colors.white : Colors.white70,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              desc,
+                              style: const TextStyle(
+                                color: Colors.white54,
+                                fontSize: 10.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }),
+          if (!kIsWeb && prefs.displayScope == GhostDisplayScope.selectedApps) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: GhostPalette.electricCyan,
+                    foregroundColor: Colors.black,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  icon: const Icon(Icons.apps_rounded, size: 15),
+                  label: Text(
+                    'انتخاب برنامه‌های مجاز (${prefs.allowedOverlayPackages.length})',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  onPressed: () => _openAllowedAppsPicker(prefs, svc),
+                ),
+                if (!_canDrawOverlays)
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: GhostPalette.neonPink),
+                      foregroundColor: GhostPalette.neonPink,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    icon: const Icon(Icons.layers_rounded, size: 14),
+                    label: const Text('مجوز شناورسازی', style: TextStyle(fontSize: 11)),
+                    onPressed: () => AutoLockService().requestOverlayPermission(),
+                  ),
+                if (!_hasUsageAccess)
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: GhostPalette.amberGold),
+                      foregroundColor: GhostPalette.amberGold,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    icon: const Icon(Icons.visibility_rounded, size: 14),
+                    label: const Text(
+                      'تشخیص برنامه باز (Usage Access)',
+                      style: TextStyle(fontSize: 11),
+                    ),
+                    onPressed: () => AutoLockService().requestUsageAccessPermission(),
+                  ),
+              ],
+            ),
+          ],
+          if (!kIsWeb &&
+              prefs.displayScope == GhostDisplayScope.allApps &&
+              !_canDrawOverlays) ...[
+            const SizedBox(height: 6),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: GhostPalette.neonPink,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: const Icon(Icons.picture_in_picture_alt_rounded, size: 15),
+              label: const Text(
+                'فعال‌سازی مجوز نمایش شناور',
+                style: TextStyle(fontSize: 11.5),
+              ),
+              onPressed: () => AutoLockService().requestOverlayPermission(),
+            ),
+          ],
+          if (!kIsWeb && (!_canUseFullScreenIntent || !_ignoringBattery)) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                if (!_canUseFullScreenIntent)
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: GhostPalette.neonGreen),
+                      foregroundColor: GhostPalette.neonGreen,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    icon: const Icon(Icons.lock_open_rounded, size: 14),
+                    label: const Text(
+                      'نمایش مستقیم روی صفحه قفل',
+                      style: TextStyle(fontSize: 11),
+                    ),
+                    onPressed: () =>
+                        AutoLockService().requestFullScreenIntentPermission(),
+                  ),
+                if (!_ignoringBattery)
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: GhostPalette.neonGreen),
+                      foregroundColor: GhostPalette.neonGreen,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    icon: const Icon(Icons.battery_charging_full_rounded, size: 14),
+                    label: const Text(
+                      'فعال‌سازی دریافت دائم پس‌زمینه',
+                      style: TextStyle(fontSize: 11),
+                    ),
+                    onPressed: () =>
+                        AutoLockService().requestIgnoreBatteryOptimizations(),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openAllowedAppsPicker(
+    GhostTouchPreferences prefs,
+    GhostTouchPreferencesService svc,
+  ) async {
+    final apps = await AutoLockService().getInstalledApps();
+    if (!mounted) return;
+    final selected = Set<String>.from(prefs.allowedOverlayPackages);
+    String query = '';
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF111424),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final q = query.trim().toLowerCase();
+            final filtered = apps.where((a) {
+              if (q.isEmpty) return true;
+              return (a['appName'] ?? '').toLowerCase().contains(q) ||
+                  (a['packageName'] ?? '').toLowerCase().contains(q);
+            }).toList();
+
+            return SafeArea(
+              child: SizedBox(
+                height: MediaQuery.of(ctx).size.height * 0.78,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.apps_rounded,
+                            color: GhostPalette.electricCyan,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'برنامه‌های مجاز برای نمایش هولوگرام (${selected.length})',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () {
+                              setSheetState(() => selected.clear());
+                            },
+                            child: const Text(
+                              'پاک کردن',
+                              style: TextStyle(color: Colors.white54, fontSize: 12),
+                            ),
+                          ),
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: GhostPalette.neonGreen,
+                              foregroundColor: Colors.black,
+                            ),
+                            onPressed: () {
+                              svc.update(
+                                prefs.copyWith(
+                                  allowedOverlayPackages: selected.toList()..sort(),
+                                ),
+                              );
+                              Navigator.of(sheetCtx).pop();
+                            },
+                            child: const Text(
+                              'ذخیره ✓',
+                              style: TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        onChanged: (v) => setSheetState(() => query = v),
+                        style: const TextStyle(color: Colors.white, fontSize: 13),
+                        decoration: InputDecoration(
+                          prefixIcon: const Icon(
+                            Icons.search_rounded,
+                            color: GhostPalette.electricCyan,
+                          ),
+                          hintText: 'جستجوی نام برنامه (مثلاً Telegram, Chrome, Instagram)...',
+                          hintStyle: const TextStyle(
+                            color: Colors.white38,
+                            fontSize: 12,
+                          ),
+                          filled: true,
+                          fillColor: const Color(0xFF1A1E33),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: BorderSide.none,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Expanded(
+                        child: filtered.isEmpty
+                            ? const Center(
+                                child: Text(
+                                  'برنامه‌ای یافت نشد.',
+                                  style: TextStyle(color: Colors.white54),
+                                ),
+                              )
+                            : ListView.builder(
+                                itemCount: filtered.length,
+                                itemBuilder: (_, idx) {
+                                  final app = filtered[idx];
+                                  final pkg = app['packageName']!;
+                                  final name = app['appName']!;
+                                  final isChecked = selected.contains(pkg);
+                                  return CheckboxListTile(
+                                    dense: true,
+                                    activeColor: GhostPalette.neonGreen,
+                                    checkColor: Colors.black,
+                                    value: isChecked,
+                                    title: Text(
+                                      name,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    subtitle: Text(
+                                      pkg,
+                                      style: const TextStyle(
+                                        color: Colors.white38,
+                                        fontSize: 10.5,
+                                        fontFamily: 'monospace',
+                                      ),
+                                    ),
+                                    onChanged: (val) {
+                                      setSheetState(() {
+                                        if (val == true) {
+                                          selected.add(pkg);
+                                        } else {
+                                          selected.remove(pkg);
+                                        }
+                                      });
+                                    },
+                                  );
+                                },
+                              ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
         );
       },
     );

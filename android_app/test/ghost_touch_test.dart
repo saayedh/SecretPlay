@@ -168,10 +168,16 @@ void main() {
         soundEnabled: true,
         effectIntensity: 0.65,
         reducedMotion: true,
+        displayScope: GhostDisplayScope.selectedApps,
+        allowedOverlayPackages: ['org.telegram.messenger', 'com.android.chrome'],
         favoriteStickerIds: ['love_glowing_heart'],
         recentStickerIds: ['cosmic_galaxy_portal'],
         signatureStickers: [sig],
       );
+
+      expect(const GhostTouchPreferences().displayScope,
+          equals(GhostDisplayScope.smartScreen));
+      expect(const GhostStickerStudio(isFa: true).initialFlashOnScreen, isTrue);
 
       final restored = GhostTouchPreferences.fromJson(prefs.toJson());
       expect(restored.defaultStyle, equals(HologramStyle.particleAssembly));
@@ -179,6 +185,9 @@ void main() {
       expect(restored.displayDurationSec, equals(15));
       expect(restored.vibrateEnabled, isFalse);
       expect(restored.reducedMotion, isTrue);
+      expect(restored.displayScope, equals(GhostDisplayScope.selectedApps));
+      expect(restored.allowedOverlayPackages,
+          equals(['org.telegram.messenger', 'com.android.chrome']));
       expect(restored.effectIntensity, closeTo(0.65, 0.001));
       expect(restored.signatureStickers.length, equals(1));
       expect(restored.signatureStickers.first.id, equals('sig-1'));
@@ -189,6 +198,9 @@ void main() {
       expect(nativeMap['vibrateEnabled'], isFalse);
       expect(nativeMap['soundEnabled'], isTrue);
       expect(nativeMap['reducedMotion'], isTrue);
+      expect(nativeMap['displayScope'], equals('selected_apps'));
+      expect(nativeMap['allowedOverlayPackages'],
+          equals(['org.telegram.messenger', 'com.android.chrome']));
     });
 
     test('GhostReactionMeta resolves distinct verified stickers for all 5 reaction types', () {

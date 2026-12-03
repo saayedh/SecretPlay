@@ -28,14 +28,14 @@ class GhostStickerStudio extends StatefulWidget {
   const GhostStickerStudio({
     super.key,
     required this.isFa,
-    this.initialFlashOnScreen = false,
+    this.initialFlashOnScreen = true,
     this.onCreateSignature,
   });
 
   static Future<CyberStickerSelection?> show(
     BuildContext context, {
     required bool isFa,
-    bool initialFlashOnScreen = false,
+    bool initialFlashOnScreen = true,
     Future<SignatureSticker?> Function(BuildContext context)? onCreateSignature,
   }) {
     return showModalBottomSheet<CyberStickerSelection>(

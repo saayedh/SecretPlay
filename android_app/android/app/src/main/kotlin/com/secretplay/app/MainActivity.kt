@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -40,6 +41,11 @@ import java.net.URL
 import kotlin.math.sqrt
 
 class MainActivity : FlutterFragmentActivity(), SensorEventListener {
+    companion object {
+        @Volatile
+        var isAppInForeground: Boolean = false
+    }
+
     private val SECURITY_CHANNEL = "com.secretplay.app/security"
     private val FLASH_CHANNEL_ID = "secretplay_live_flash_channel"
     private var securityMethodChannel: MethodChannel? = null
@@ -78,12 +84,14 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
 
     override fun onResume() {
         super.onResume()
+        isAppInForeground = true
         accelerometer?.let {
             sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
         }
     }
 
     override fun onPause() {
+        isAppInForeground = false
         super.onPause()
         sensorManager?.unregisterListener(this)
     }
@@ -449,7 +457,7 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
                     }
                     result.success(true)
                 }
-                "checkOverlayAndBatteryStatus" -> {
+                "checkOverlayAndBatteryStatus", "checkSmartDisplayPermissions" -> {
                     val canDraw = NativeOverlayRenderer.canDraw(this)
                     val ignoringBattery = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -457,12 +465,87 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
                     } else {
                         true
                     }
+                    val hasUsageAccess = NativeOverlayRenderer.hasUsageStatsPermission(this)
+                    val canFullScreen = NativeOverlayRenderer.canUseFullScreenIntent(this)
                     result.success(
                         mapOf(
                             "canDrawOverlays" to canDraw,
-                            "ignoringBatteryOptimizations" to ignoringBattery
+                            "ignoringBatteryOptimizations" to ignoringBattery,
+                            "hasUsageAccess" to hasUsageAccess,
+                            "canUseFullScreenIntent" to canFullScreen
                         )
                     )
+                }
+                "requestUsageAccessPermission" -> {
+                    try {
+                        val intent = Intent(
+                            Settings.ACTION_USAGE_ACCESS_SETTINGS,
+                            Uri.parse("package:$packageName")
+                        ).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                    } catch (_: Exception) {
+                        try {
+                            startActivity(
+                                Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                            )
+                        } catch (_: Exception) {}
+                    }
+                    result.success(true)
+                }
+                "requestFullScreenIntentPermission" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        try {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                Uri.parse("package:$packageName")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                        } catch (_: Exception) {}
+                    }
+                    result.success(true)
+                }
+                "getInstalledApps" -> {
+                    Thread {
+                        val items = ArrayList<Map<String, String>>()
+                        try {
+                            val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                packageManager.queryIntentActivities(
+                                    launcherIntent,
+                                    PackageManager.ResolveInfoFlags.of(0L)
+                                )
+                            } else {
+                                @Suppress("DEPRECATION")
+                                packageManager.queryIntentActivities(launcherIntent, 0)
+                            }
+                            val seenPkgs = HashSet<String>()
+                            for (ri in resolved) {
+                                val pkg = ri.activityInfo?.packageName ?: continue
+                                if (pkg == packageName || !seenPkgs.add(pkg)) continue
+                                val appLabel = try {
+                                    ri.loadLabel(packageManager)?.toString()?.trim() ?: pkg
+                                } catch (_: Exception) {
+                                    pkg
+                                }
+                                items.add(
+                                    mapOf(
+                                        "packageName" to pkg,
+                                        "appName" to if (appLabel.isNotEmpty()) appLabel else pkg
+                                    )
+                                )
+                            }
+                            items.sortBy { (it["appName"] ?: "").lowercase() }
+                        } catch (_: Exception) {}
+                        runOnUiThread {
+                            result.success(items)
+                        }
+                    }.start()
                 }
                 "requestOverlayPermission" -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
@@ -505,8 +588,14 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
                 }
                 "testOverlayHeartbeat" -> {
                     vibratePattern(longArrayOf(0, 90, 80, 150, 260, 90, 80, 150))
-                    val drawn = NativeOverlayRenderer.showFloatingHeartbeat(this)
-                    result.success(drawn)
+                    playGhostTouchChime("mega_heart")
+                    val drawn = NativeOverlayRenderer.showFloatingHeartbeat(this, forceAllowInOwnApp = true)
+                    if (!drawn) {
+                        try {
+                            startActivity(HologramPopupActivity.buildHeartbeatIntent(this))
+                        } catch (_: Exception) {}
+                    }
+                    result.success(true)
                 }
                 "syncGhostTouchPrefs" -> {
                     val position = call.argument<String>("position") ?: "center"
@@ -515,6 +604,8 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
                     val soundEnabled = call.argument<Boolean>("soundEnabled") ?: true
                     val intensity = (call.argument<Number>("effectIntensity")?.toFloat() ?: 0.85f)
                     val reducedMotion = call.argument<Boolean>("reducedMotion") ?: false
+                    val displayScope = call.argument<String>("displayScope") ?: "smart_screen"
+                    val allowedPkgs = call.argument<List<String>>("allowedOverlayPackages") ?: emptyList()
                     getSharedPreferences(StealthStandbyService.PREFS_NAME, Context.MODE_PRIVATE)
                         .edit()
                         .putString(StealthStandbyService.KEY_GT_POSITION, position)
@@ -523,6 +614,11 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
                         .putBoolean(StealthStandbyService.KEY_GT_SOUND, soundEnabled)
                         .putFloat(StealthStandbyService.KEY_GT_INTENSITY, intensity)
                         .putBoolean(StealthStandbyService.KEY_GT_REDUCED_MOTION, reducedMotion)
+                        .putString(StealthStandbyService.KEY_GT_DISPLAY_SCOPE, displayScope)
+                        .putString(
+                            StealthStandbyService.KEY_GT_ALLOWED_PACKAGES,
+                            allowedPkgs.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(",")
+                        )
                         .apply()
                     result.success(true)
                 }

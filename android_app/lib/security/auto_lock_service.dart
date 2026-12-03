@@ -172,19 +172,65 @@ class AutoLockService with WidgetsBindingObserver {
 
   Future<Map<String, bool>> checkOverlayAndBatteryStatus() async {
     if (kIsWeb) {
-      return const {'canDrawOverlays': true, 'ignoringBatteryOptimizations': true};
+      return const {
+        'canDrawOverlays': true,
+        'ignoringBatteryOptimizations': true,
+        'hasUsageAccess': true,
+        'canUseFullScreenIntent': true,
+      };
     }
     try {
       final res = await _securityChannel.invokeMapMethod<String, dynamic>(
-        'checkOverlayAndBatteryStatus',
+        'checkSmartDisplayPermissions',
       );
       return {
         'canDrawOverlays': res?['canDrawOverlays'] == true,
         'ignoringBatteryOptimizations': res?['ignoringBatteryOptimizations'] == true,
+        'hasUsageAccess': res?['hasUsageAccess'] == true,
+        'canUseFullScreenIntent': res?['canUseFullScreenIntent'] != false,
       };
     } catch (_) {
-      return const {'canDrawOverlays': false, 'ignoringBatteryOptimizations': false};
+      return const {
+        'canDrawOverlays': false,
+        'ignoringBatteryOptimizations': false,
+        'hasUsageAccess': false,
+        'canUseFullScreenIntent': true,
+      };
     }
+  }
+
+  Future<List<Map<String, String>>> getInstalledApps() async {
+    if (kIsWeb) return const [];
+    try {
+      final raw = await _securityChannel.invokeListMethod<dynamic>('getInstalledApps');
+      if (raw == null) return const [];
+      return raw
+          .whereType<Map>()
+          .map((m) => {
+                'packageName': (m['packageName'] ?? '').toString(),
+                'appName': (m['appName'] ?? '').toString(),
+              })
+          .where((m) => m['packageName']!.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> requestUsageAccessPermission() async {
+    if (kIsWeb) return;
+    setTransientOverlayActive(true);
+    try {
+      await _securityChannel.invokeMethod('requestUsageAccessPermission');
+    } catch (_) {}
+  }
+
+  Future<void> requestFullScreenIntentPermission() async {
+    if (kIsWeb) return;
+    setTransientOverlayActive(true);
+    try {
+      await _securityChannel.invokeMethod('requestFullScreenIntentPermission');
+    } catch (_) {}
   }
 
   Future<void> requestOverlayPermission() async {

@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
@@ -17,6 +19,7 @@ import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Base64
 import androidx.core.app.NotificationCompat
 import okhttp3.Call
 import okhttp3.Callback
@@ -48,6 +51,8 @@ class StealthStandbyService : Service() {
         const val KEY_GT_SOUND = "gt_sound"
         const val KEY_GT_INTENSITY = "gt_intensity"
         const val KEY_GT_REDUCED_MOTION = "gt_reduced_motion"
+        const val KEY_GT_DISPLAY_SCOPE = "gt_display_scope"
+        const val KEY_GT_ALLOWED_PACKAGES = "gt_allowed_packages"
         const val DEFAULT_WS_BASE = "wss://secretplay-relay.jhadi1668.workers.dev"
 
         const val CHANNEL_ID = "cyber_circuit_energy_channel"
@@ -55,6 +60,60 @@ class StealthStandbyService : Service() {
         const val NOTIFICATION_ID = 2009
         const val ACTION_START = "ACTION_START_STANDBY"
         const val ACTION_STOP = "ACTION_STOP_STANDBY"
+
+        private val staticReactionClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .build()
+        }
+
+        fun sendReactionToPeerStatic(
+            context: Context,
+            targetDeviceId: String,
+            reactionType: String
+        ) {
+            try {
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val myDeviceId = prefs.getString(KEY_DEVICE_ID, "") ?: ""
+                val wsBase = (prefs.getString(KEY_WS_BASE, DEFAULT_WS_BASE) ?: DEFAULT_WS_BASE).trimEnd('/')
+                if (myDeviceId.isEmpty() || targetDeviceId.isEmpty()) return
+
+                val httpBase = wsBase
+                    .replaceFirst("wss://", "https://")
+                    .replaceFirst("ws://", "http://")
+                    .trimEnd('/')
+
+                val title = when (reactionType) {
+                    "mega_heart" -> "شوک تپش قلب زنده!"
+                    "spark" -> "جرقه طلایی و ستاره"
+                    "bolt" -> "موج انرژی سایبری!"
+                    "hug" -> "بغل مجازی گرم!"
+                    else -> "ارسال عشق و قلب نئونی"
+                }
+
+                val payload = JSONObject().apply {
+                    put("recipientDeviceId", targetDeviceId)
+                    put("senderDeviceId", myDeviceId)
+                    put("eventType", "reaction_burst")
+                    put("reactionType", reactionType)
+                    put("title", title)
+                    put("body", title)
+                }
+
+                val mediaType = "application/json; charset=utf-8".toMediaType()
+                val req = Request.Builder()
+                    .url("$httpBase/inbox/push")
+                    .post(payload.toString().toRequestBody(mediaType))
+                    .build()
+
+                staticReactionClient.newCall(req).enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {}
+                    override fun onResponse(call: Call, response: Response) {
+                        response.close()
+                    }
+                })
+            } catch (_: Exception) {}
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -67,6 +126,21 @@ class StealthStandbyService : Service() {
     private val reconnectRunnable = Runnable {
         if (!isStopped) {
             connectInboxSocket()
+        }
+    }
+
+    private val heartbeatPingRunnable = object : Runnable {
+        override fun run() {
+            if (isStopped) return
+            try {
+                val pingJson = JSONObject().apply {
+                    put("type", "ping")
+                    put("version", 1)
+                    put("timestamp", System.currentTimeMillis())
+                }
+                inboxSocket?.send(pingJson.toString())
+            } catch (_: Exception) {}
+            mainHandler.postDelayed(this, 25_000L)
         }
     }
 
@@ -85,6 +159,7 @@ class StealthStandbyService : Service() {
             ACTION_STOP -> {
                 isStopped = true
                 mainHandler.removeCallbacks(reconnectRunnable)
+                mainHandler.removeCallbacks(heartbeatPingRunnable)
                 inboxSocket?.close(1000, "Stopped")
                 inboxSocket = null
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -107,28 +182,43 @@ class StealthStandbyService : Service() {
         val wsBase = (prefs.getString(KEY_WS_BASE, DEFAULT_WS_BASE) ?: DEFAULT_WS_BASE).trimEnd('/')
         if (deviceId.isEmpty()) return
 
+        mainHandler.removeCallbacks(heartbeatPingRunnable)
         inboxSocket?.cancel()
         val url = "$wsBase/inbox-ws?deviceId=$deviceId"
         val request = Request.Builder().url(url).build()
         inboxSocket = okHttpClient?.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 reconnectAttempt = 0
+                mainHandler.removeCallbacks(heartbeatPingRunnable)
+                mainHandler.postDelayed(heartbeatPingRunnable, 25_000L)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 try {
                     val obj = JSONObject(text)
                     if (obj.optString("type") == "inbox_event") {
+                        val eventId = obj.optString("eventId")
+                        if (eventId.isNotEmpty()) {
+                            try {
+                                val ack = JSONObject().apply {
+                                    put("type", "inbox_ack")
+                                    put("eventId", eventId)
+                                }
+                                webSocket.send(ack.toString())
+                            } catch (_: Exception) {}
+                        }
                         handleInboxEvent(obj)
                     }
                 } catch (_: Exception) {}
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                mainHandler.removeCallbacks(heartbeatPingRunnable)
                 scheduleReconnect()
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                mainHandler.removeCallbacks(heartbeatPingRunnable)
                 scheduleReconnect()
             }
         })
@@ -160,19 +250,34 @@ class StealthStandbyService : Service() {
             }
         }
 
+        // When SecretPlay itself is actively open on screen, Flutter's in-app Ghost Touch
+        // overlay renders the live animation directly — avoid duplicate native popups!
+        if (MainActivity.isAppInForeground) {
+            return
+        }
+
         val eventType = obj.optString("eventType", "new_msg")
         when (eventType) {
             "heartbeat_pulse" -> {
                 vibratePattern(longArrayOf(0, 90, 80, 150, 260, 90, 80, 150))
                 playChimeIfEnabled("mega_heart")
-                wakeScreenBriefly(3000L)
+                wakeScreenBriefly(3500L)
                 val shownOverlay = NativeOverlayRenderer.showFloatingHeartbeat(this)
                 if (!shownOverlay) {
-                    postDisguisedHeadsUp(
+                    val popupIntent = HologramPopupActivity.buildHeartbeatIntent(this)
+                    val locked = NativeOverlayRenderer.isDeviceLockedOrScreenOff(this)
+                    if (locked) {
+                        try {
+                            startActivity(popupIntent)
+                        } catch (_: Exception) {}
+                    }
+                    postHologramAlertNotification(
                         id = 3011,
-                        title = "🎮 Cyber Circuit",
-                        body = "❤️ انرژی قلب شما شارژ شد!",
-                        fullScreen = false
+                        title = "❤️ تپش قلب زنده • Ghost Touch",
+                        body = "برای مشاهده هولوگرام تپش قلب ضربه بزنید",
+                        targetIntent = popupIntent,
+                        fullScreen = locked,
+                        previewBitmap = null
                     )
                 }
             }
@@ -181,14 +286,23 @@ class StealthStandbyService : Service() {
                 val title = obj.optString("title", "⚡ SecretPlay")
                 vibratePattern(longArrayOf(0, 80, 70, 140))
                 playChimeIfEnabled(reactionType)
-                wakeScreenBriefly(3000L)
+                wakeScreenBriefly(3500L)
                 val shownOverlay = NativeOverlayRenderer.showFloatingReactionBurst(this, reactionType)
                 if (!shownOverlay) {
-                    postDisguisedHeadsUp(
+                    val popupIntent = HologramPopupActivity.buildReactionIntent(this, reactionType)
+                    val locked = NativeOverlayRenderer.isDeviceLockedOrScreenOff(this)
+                    if (locked) {
+                        try {
+                            startActivity(popupIntent)
+                        } catch (_: Exception) {}
+                    }
+                    postHologramAlertNotification(
                         id = 3013,
-                        title = "🎮 Cyber Circuit",
-                        body = if (title.isNotEmpty()) title else "✨ واکنش ویژه دریافت شد!",
-                        fullScreen = false
+                        title = "✨ واکنش هولوگرام • Ghost Touch",
+                        body = if (title.isNotEmpty()) title else "واکنش ویژه دریافت شد — ضربه برای نمایش",
+                        targetIntent = popupIntent,
+                        fullScreen = locked,
+                        previewBitmap = null
                     )
                 }
             }
@@ -220,7 +334,7 @@ class StealthStandbyService : Service() {
                     .getInt(KEY_GT_DURATION, 7)
                 val vanishSec = obj.optInt("flashSeconds", defaultDur)
 
-                wakeScreenBriefly(6000L)
+                wakeScreenBriefly(6500L)
                 vibratePattern(longArrayOf(0, 140, 70, 220))
                 playChimeIfEnabled("entrance")
                 val shownOverlay = NativeOverlayRenderer.showFloatingHologram(
@@ -236,16 +350,46 @@ class StealthStandbyService : Service() {
                     cardDataJson = cardDataJson,
                     onSendReaction = { key ->
                         if (senderDeviceId.isNotEmpty()) {
-                            pushReactionToPeer(senderDeviceId, key)
+                            sendReactionToPeerStatic(this, senderDeviceId, key)
                         }
                     }
                 )
                 if (!shownOverlay) {
-                    postDisguisedHeadsUp(
+                    val popupIntent = HologramPopupActivity.buildHologramIntent(
+                        context = this,
+                        emoji = emoji,
+                        title = title,
+                        body = body,
+                        pngBase64 = mediaBase64,
+                        colorHex = colorHex,
+                        vanishSec = vanishSec,
+                        hologramStyle = hologramStyle,
+                        senderDeviceId = senderDeviceId,
+                        cardDataJson = cardDataJson
+                    )
+                    val locked = NativeOverlayRenderer.isDeviceLockedOrScreenOff(this)
+                    if (locked) {
+                        try {
+                            startActivity(popupIntent)
+                        } catch (_: Exception) {}
+                    }
+                    val previewBmp = decodeCompactPreviewBitmap(mediaBase64)
+                    val notifTitle = when {
+                        title.isNotEmpty() -> title
+                        emoji.isNotEmpty() -> "$emoji هولوگرام زنده"
+                        else -> "⚡ هولوگرام زنده دریافت شد"
+                    }
+                    val notifBody = when {
+                        body.isNotEmpty() -> body
+                        else -> "ضربه بزنید تا استیکر / کارت هولوگرام روی صفحه باز شود ✨"
+                    }
+                    postHologramAlertNotification(
                         id = 3001,
-                        title = "⚡ Cyber Circuit",
-                        body = if (body.isNotEmpty()) body else "جایزه هولوگرافیک فوری باز شد!",
-                        fullScreen = true
+                        title = notifTitle,
+                        body = notifBody,
+                        targetIntent = popupIntent,
+                        fullScreen = locked,
+                        previewBitmap = previewBmp
                     )
                 }
             }
@@ -329,47 +473,66 @@ class StealthStandbyService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun pushReactionToPeer(targetDeviceId: String, reactionType: String) {
+    private fun decodeCompactPreviewBitmap(mediaBase64: String): Bitmap? {
+        if (mediaBase64.isEmpty()) return null
+        return try {
+            val bytes = Base64.decode(mediaBase64, Base64.DEFAULT)
+            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+            val maxDim = 320
+            if (raw.width <= maxDim && raw.height <= maxDim) {
+                raw
+            } else {
+                val ratio = minOf(maxDim.toFloat() / raw.width, maxDim.toFloat() / raw.height)
+                val w = (raw.width * ratio).toInt().coerceAtLeast(1)
+                val h = (raw.height * ratio).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(raw, w, h, true)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun postHologramAlertNotification(
+        id: Int,
+        title: String,
+        body: String,
+        targetIntent: Intent,
+        fullScreen: Boolean,
+        previewBitmap: Bitmap?
+    ) {
         try {
-            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val myDeviceId = prefs.getString(KEY_DEVICE_ID, "") ?: ""
-            val wsBase = (prefs.getString(KEY_WS_BASE, DEFAULT_WS_BASE) ?: DEFAULT_WS_BASE).trimEnd('/')
-            if (myDeviceId.isEmpty() || targetDeviceId.isEmpty()) return
+            val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pi = PendingIntent.getActivity(this, id, targetIntent, pendingFlags)
 
-            val httpBase = wsBase
-                .replaceFirst("wss://", "https://")
-                .replaceFirst("ws://", "http://")
-                .trimEnd('/')
+            val builder = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.star_big_on)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
 
-            val title = when (reactionType) {
-                "mega_heart" -> "شوک تپش قلب زنده!"
-                "spark" -> "جرقه طلایی و ستاره"
-                "bolt" -> "موج انرژی سایبری!"
-                "hug" -> "بغل مجازی گرم!"
-                else -> "ارسال عشق و قلب نئونی"
+            if (previewBitmap != null) {
+                builder.setLargeIcon(previewBitmap)
+                builder.setStyle(
+                    NotificationCompat.BigPictureStyle()
+                        .bigPicture(previewBitmap)
+                        .setSummaryText(body)
+                )
             }
 
-            val payload = JSONObject().apply {
-                put("recipientDeviceId", targetDeviceId)
-                put("senderDeviceId", myDeviceId)
-                put("eventType", "reaction_burst")
-                put("reactionType", reactionType)
-                put("title", title)
-                put("body", title)
+            if (fullScreen) {
+                builder.setCategory(NotificationCompat.CATEGORY_CALL)
+                builder.setFullScreenIntent(pi, true)
             }
 
-            val mediaType = "application/json; charset=utf-8".toMediaType()
-            val req = Request.Builder()
-                .url("$httpBase/inbox/push")
-                .post(payload.toString().toRequestBody(mediaType))
-                .build()
-
-            okHttpClient?.newCall(req)?.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {}
-                override fun onResponse(call: Call, response: Response) {
-                    response.close()
-                }
-            })
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.notify(id, builder.build())
         } catch (_: Exception) {}
     }
 
@@ -456,6 +619,7 @@ class StealthStandbyService : Service() {
     override fun onDestroy() {
         isStopped = true
         mainHandler.removeCallbacks(reconnectRunnable)
+        mainHandler.removeCallbacks(heartbeatPingRunnable)
         inboxSocket?.close(1000, "Destroyed")
         inboxSocket = null
         okHttpClient?.dispatcher?.executorService?.shutdown()
