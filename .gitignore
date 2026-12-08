@@ -12,6 +12,7 @@ android_app/.pub/
 # Android
 android_app/android/.gradle/
 android_app/android/local.properties
+android_app/android/key.properties
 android_app/android/app/build/
 *.keystore
 *.jks

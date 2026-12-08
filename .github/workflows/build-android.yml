@@ -39,11 +39,30 @@ jobs:
         working-directory: android_app
         run: flutter test
 
+      - name: Configure Permanent FARHA Android Release Keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > android_app/android/app/farha-release.jks
+            cat > android_app/android/key.properties <<EOF
+          storePassword=${ANDROID_KEYSTORE_PASSWORD}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          storeFile=farha-release.jks
+          EOF
+            echo "Configured permanent FARHA release keystore ($(wc -c < android_app/android/app/farha-release.jks) bytes)"
+          fi
+
       - name: Build Android Release APK (arm64 & armeabi-v7a)
         working-directory: android_app
         run: |
           flutter build apk --release --split-per-abi
           flutter build apk --release
+          keytool -printcert -jarfile build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | head -n 12
 
       - name: Upload Compiled Android Release APK (arm64 - Recommended for Phones)
         uses: actions/upload-artifact@v4
