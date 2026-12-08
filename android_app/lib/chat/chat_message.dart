@@ -35,6 +35,9 @@ class EphemeralChatMessage {
   final String? hologramStyle;
   final String? cardDataJson;
   final int? displayDurationSec;
+  final String? cloakMode;
+  final String? vibePattern;
+  final String? decoyTitle;
   final int timestamp;
   final bool isMe;
   final MessageDeliveryStatus status;
@@ -55,6 +58,9 @@ class EphemeralChatMessage {
     this.hologramStyle,
     this.cardDataJson,
     this.displayDurationSec,
+    this.cloakMode,
+    this.vibePattern,
+    this.decoyTitle,
     required this.timestamp,
     required this.isMe,
     this.status = MessageDeliveryStatus.sending,
@@ -80,6 +86,9 @@ class EphemeralChatMessage {
       hologramStyle: hologramStyle,
       cardDataJson: cardDataJson,
       displayDurationSec: displayDurationSec,
+      cloakMode: cloakMode,
+      vibePattern: vibePattern,
+      decoyTitle: decoyTitle,
       timestamp: timestamp,
       isMe: isMe,
       status: status ?? this.status,
@@ -97,6 +106,9 @@ class EphemeralChatMessage {
         if (hologramStyle != null) 'hologramStyle': hologramStyle,
         if (cardDataJson != null) 'cardDataJson': cardDataJson,
         if (displayDurationSec != null) 'displayDurationSec': displayDurationSec,
+        if (cloakMode != null) 'cloakMode': cloakMode,
+        if (vibePattern != null) 'vibePattern': vibePattern,
+        if (decoyTitle != null) 'decoyTitle': decoyTitle,
         'timestamp': timestamp,
         'isMe': isMe,
         'status': status.name,
@@ -119,6 +131,9 @@ class EphemeralChatMessage {
       hologramStyle: json['hologramStyle'] as String?,
       cardDataJson: json['cardDataJson'] as String?,
       displayDurationSec: json['displayDurationSec'] as int?,
+      cloakMode: json['cloakMode'] as String?,
+      vibePattern: json['vibePattern'] as String?,
+      decoyTitle: json['decoyTitle'] as String?,
       timestamp: (json['timestamp'] as int?) ?? DateTime.now().millisecondsSinceEpoch,
       isMe: json['isMe'] == true,
       status: MessageDeliveryStatus.values.firstWhere(
@@ -134,6 +149,7 @@ class EphemeralChatMessage {
         !isFlashScreen &&
         hologramStyle == null &&
         cardDataJson == null &&
+        cloakMode == null &&
         (burnAfterSeconds == null || burnAfterSeconds == 0)) {
       return text;
     }
@@ -151,6 +167,9 @@ class EphemeralChatMessage {
       if (hologramStyle != null) 'holo': hologramStyle,
       if (cardDataJson != null) 'card': cardDataJson,
       if (displayDurationSec != null) 'dispSec': displayDurationSec,
+      if (cloakMode != null) 'cloak': cloakMode,
+      if (vibePattern != null) 'vibe': vibePattern,
+      if (decoyTitle != null) 'decoy': decoyTitle,
     });
   }
 
@@ -189,6 +208,9 @@ class EphemeralChatMessage {
           hologramStyle: map['holo'] as String?,
           cardDataJson: map['card'] as String?,
           displayDurationSec: map['dispSec'] as int?,
+          cloakMode: map['cloak'] as String?,
+          vibePattern: map['vibe'] as String?,
+          decoyTitle: map['decoy'] as String?,
           timestamp: timestamp,
           isMe: isMe,
           status: status,

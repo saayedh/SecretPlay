@@ -52,6 +52,11 @@ class CyberStickerSelection {
   final int durationSec;
   final String? signaturePngBase64;
   final String? signatureName;
+  final String customCaption;
+  final GhostCloakMode cloakMode;
+  final GhostVibePattern vibePattern;
+  final String decoyTitle;
+  final bool isPresenceCheck;
 
   const CyberStickerSelection({
     required this.sticker,
@@ -60,6 +65,11 @@ class CyberStickerSelection {
     this.durationSec = 7,
     this.signaturePngBase64,
     this.signatureName,
+    this.customCaption = '',
+    this.cloakMode = GhostCloakMode.open,
+    this.vibePattern = GhostVibePattern.heartbeat,
+    this.decoyTitle = '⚡ FARHA • همگام‌سازی انرژی مرحله',
+    this.isPresenceCheck = false,
   });
 }
 

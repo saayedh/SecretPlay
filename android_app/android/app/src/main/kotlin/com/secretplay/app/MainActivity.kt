@@ -1,5 +1,6 @@
 package com.secretplay.app
 
+import android.app.ActivityManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -42,6 +43,8 @@ import kotlin.math.sqrt
 
 class MainActivity : FlutterFragmentActivity(), SensorEventListener {
     companion object {
+        const val EXTRA_FORCE_GAME_COVER = "sp_force_game_cover"
+
         @Volatile
         var isAppInForeground: Boolean = false
     }
@@ -50,6 +53,7 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
     private val FLASH_CHANNEL_ID = "secretplay_live_flash_channel"
     private var securityMethodChannel: MethodChannel? = null
     private var audioFocusRequest: AudioFocusRequest? = null
+    private var pendingForceGameLock: Boolean = false
 
     // Accelerometer Shake-to-Lock
     private var sensorManager: SensorManager? = null
@@ -76,10 +80,38 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE
         )
+        setExcludeFromRecentsFlag(true)
+        if (intent?.getBooleanExtra(EXTRA_FORCE_GAME_COVER, false) == true) {
+            pendingForceGameLock = true
+        }
         createFlashNotificationChannel()
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // Tapping ANY notification or external intent into MainActivity MUST NEVER expose
+        // an unlocked chat — unconditionally lock back to Cyber Circuit game cover!
+        pendingForceGameLock = false
+        securityMethodChannel?.invokeMethod("onForceGameLock", null)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        setExcludeFromRecentsFlag(true)
+        securityMethodChannel?.invokeMethod("onAppBackgrounded", null)
+    }
+
+    private fun setExcludeFromRecentsFlag(exclude: Boolean) {
+        try {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            am?.appTasks?.forEach { task ->
+                task.setExcludeFromRecents(exclude)
+            }
+        } catch (_: Exception) {}
     }
 
     override fun onResume() {
@@ -202,7 +234,7 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 FLASH_CHANNEL_ID,
-                "SecretPlay Live Flash Hologram",
+                "FARHA Live Flash Hologram",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "Wakes lock screen when partner sends a live sketch or flash note"
@@ -235,6 +267,7 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP or
                         Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_FORCE_GAME_COVER, true)
             }
             val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -314,6 +347,7 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP or
                         Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_FORCE_GAME_COVER, true)
             }
             val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -340,8 +374,17 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         securityMethodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SECURITY_CHANNEL)
+        if (pendingForceGameLock) {
+            pendingForceGameLock = false
+            securityMethodChannel?.invokeMethod("onForceGameLock", null)
+        }
         securityMethodChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
+                "setExcludeFromRecents" -> {
+                    val exclude = call.argument<Boolean>("exclude") ?: true
+                    setExcludeFromRecentsFlag(exclude)
+                    result.success(true)
+                }
                 "setSecureFlag" -> {
                     val enable = call.argument<Boolean>("enable") ?: true
                     if (enable) {
@@ -379,7 +422,7 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
                     }
                 }
                 "wakeAndShowFlashAlert" -> {
-                    val title = call.argument<String>("title") ?: "⚡ SecretPlay Live Flash"
+                    val title = call.argument<String>("title") ?: "⚡ FARHA Live Flash"
                     val subtitle = call.argument<String>("subtitle") ?: "New Hologram Flash!"
                     wakeScreenAndShowFlashAlert(title, subtitle)
                     result.success(true)
@@ -421,7 +464,7 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
                     result.success(true)
                 }
                 "triggerStealthOnlinePing" -> {
-                    val title = call.argument<String>("title") ?: "🎮 Cyber Circuit"
+                    val title = call.argument<String>("title") ?: "🎮 FARHA"
                     val body = call.argument<String>("body") ?: "جایزه روزانه شما آماده است! 💎"
                     showDisguisedOnlinePing(title, body)
                     result.success(true)
@@ -783,7 +826,9 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
     }
 
     override fun onStop() {
-        super.onStop()
+        isAppInForeground = false
+        setExcludeFromRecentsFlag(true)
         securityMethodChannel?.invokeMethod("onAppBackgrounded", null)
+        super.onStop()
     }
 }

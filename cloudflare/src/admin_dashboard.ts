@@ -3,7 +3,7 @@ export const ADMIN_DASHBOARD_HTML = `<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SecretPlay — پنل فرماندهی و مدیریت کلودفلر</title>
+  <title>FARHA (فرها) — پنل فرماندهی و مدیریت کلودفلر</title>
   <style>
     :root {
       --bg: #08090f;
@@ -164,9 +164,9 @@ export const ADMIN_DASHBOARD_HTML = `<!DOCTYPE html>
   <div class="container">
     <header>
       <div class="brand">
-        <div class="brand-badge">SP</div>
+        <div class="brand-badge">FH</div>
         <div>
-          <h1>پنل فرماندهی و امنیت SecretPlay (Cloudflare Edge Admin)</h1>
+          <h1>پنل فرماندهی و امنیت فرها • FARHA (Cloudflare Edge Admin)</h1>
           <p>کنترل نصب‌ها، مسدودسازی فوری افراد مخرب، مدیریت اتاق‌ها و سیاست‌های امنیتی سرور</p>
         </div>
       </div>

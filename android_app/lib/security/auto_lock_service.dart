@@ -34,18 +34,34 @@ class AutoLockService with WidgetsBindingObserver {
     _isAuthenticatingBiometrics = value;
   }
 
-  /// Temporary suspension while user opens QR camera, photo picker, or system dialogs
+  /// Temporary suspension while user opens QR camera, photo picker, or system dialogs.
+  /// Auto-expires after 20 seconds so it can NEVER remain stuck true.
   bool _isTransientOverlayActive = false;
+  Timer? _transientSafetyTimer;
   void setTransientOverlayActive(bool value) {
+    _transientSafetyTimer?.cancel();
     _isTransientOverlayActive = value;
+    if (value) {
+      _transientSafetyTimer = Timer(const Duration(seconds: 20), () {
+        _isTransientOverlayActive = false;
+      });
+    }
   }
 
-  /// Standby mode keeps WebSocket alive in background so Lock-Screen Flash Holograms can wake the screen!
-  /// Strict auto-lock on backgrounding can be toggled in Security Settings.
-  bool _strictBackgroundAutoLock = false;
+  /// Strict auto-lock on ANY app exit / backgrounding is ALWAYS ON by default!
+  /// Native StealthStandbyService runs independently in Kotlin so lock-screen holograms
+  /// and disguised alerts continue working 24/7 while Flutter is safely locked on GameHomeScreen.
+  bool _strictBackgroundAutoLock = true;
   bool get strictBackgroundAutoLock => _strictBackgroundAutoLock;
   void setStrictBackgroundAutoLock(bool value) {
     _strictBackgroundAutoLock = value;
+    syncExcludeFromRecents(value);
+  }
+
+  /// Subtle covert signal flag when a background event arrived while locked
+  final ValueNotifier<bool> hasCovertUnreadSignal = ValueNotifier<bool>(false);
+  void markCovertUnreadSignal(bool value) {
+    hasCovertUnreadSignal.value = value;
   }
 
   final List<LockCallback> _lockListeners = [];
@@ -71,15 +87,18 @@ class AutoLockService with WidgetsBindingObserver {
   void _initPlatformListener() {
     try {
       _securityChannel.setMethodCallHandler((call) async {
-        if (call.method == 'onAppBackgrounded') {
-          if (!_isAuthenticatingBiometrics &&
-              !_isTransientOverlayActive &&
-              _strictBackgroundAutoLock) {
-            triggerLock('platform_background_gesture');
+        if (call.method == 'onForceGameLock') {
+          // Unconditional lock triggered when opening from any notification or Recents
+          _isAuthenticatingBiometrics = false;
+          _isTransientOverlayActive = false;
+          triggerLock('force_game_lock_intent', forceNotify: true);
+        } else if (call.method == 'onAppBackgrounded') {
+          if (!_isAuthenticatingBiometrics && !_isTransientOverlayActive) {
+            triggerLock('platform_background_exit', forceNotify: true);
           }
         } else if (call.method == 'onShakeDetected') {
-          if (_shakeToLockEnabled && !_isLocked) {
-            triggerLock('shake_to_lock_panic');
+          if (_shakeToLockEnabled) {
+            triggerLock('shake_to_lock_panic', forceNotify: true);
           }
         } else if (call.method == 'onUpdateProgress') {
           final pct = call.arguments as int? ?? 0;
@@ -89,6 +108,15 @@ class AutoLockService with WidgetsBindingObserver {
     } catch (_) {
       // Ignore in non-platform unit tests
     }
+  }
+
+  Future<void> syncExcludeFromRecents(bool exclude) async {
+    if (kIsWeb) return;
+    try {
+      await _securityChannel.invokeMethod('setExcludeFromRecents', {
+        'exclude': exclude,
+      });
+    } catch (_) {}
   }
 
   Future<void> wakeScreenForFlashMessage({
@@ -115,7 +143,7 @@ class AutoLockService with WidgetsBindingObserver {
 
   /// Sends a 100% disguised innocent game notification + secret signature vibration pattern
   Future<void> triggerStealthOnlinePing({
-    String title = '🎮 Cyber Circuit',
+    String title = '🎮 FARHA',
     String body = 'جایزه روزانه شما آماده است! 💎',
   }) async {
     if (kIsWeb) {
@@ -282,25 +310,25 @@ class AutoLockService with WidgetsBindingObserver {
       return;
     }
 
-    // Only auto-lock on background if user explicitly enabled Strict Background Auto-Lock
-    // (When disabled, the user can receive Live Lock-Screen Flash Notes & Drawings even while their phone is locked!)
-    if (_strictBackgroundAutoLock &&
-        (state == AppLifecycleState.paused ||
-            state == AppLifecycleState.detached ||
-            state == AppLifecycleState.hidden)) {
-      triggerLock('lifecycle_${state.name}');
+    // Immediately lock back to Cyber Circuit game whenever the app leaves the foreground!
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.hidden) {
+      triggerLock('lifecycle_${state.name}', forceNotify: true);
     }
   }
 
   void unlock({bool decoyMode = false}) {
     _isLocked = false;
     _isDecoyMode = decoyMode;
+    hasCovertUnreadSignal.value = false;
   }
 
-  void triggerLock(String reason) {
-    if (_isLocked) return;
+  void triggerLock(String reason, {bool forceNotify = false}) {
+    final wasAlreadyLocked = _isLocked;
     _isLocked = true;
     _isDecoyMode = false;
+    if (wasAlreadyLocked && !forceNotify) return;
     debugPrint('[AutoLock] Triggering immediate lock! Reason: $reason');
 
     for (final listener in List.of(_lockListeners)) {

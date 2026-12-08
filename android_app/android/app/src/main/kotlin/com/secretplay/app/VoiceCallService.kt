@@ -41,7 +41,7 @@ class VoiceCallService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "SecretPlay Voice Call",
+                "FARHA Voice Call",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Active one-to-one encrypted voice call indicator"
@@ -53,7 +53,7 @@ class VoiceCallService : Service() {
 
     private fun buildNotification(statusText: String): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("SecretPlay Call Active")
+            .setContentTitle("FARHA Call Active")
             .setContentText(statusText)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)

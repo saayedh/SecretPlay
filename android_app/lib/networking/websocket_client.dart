@@ -24,6 +24,10 @@ class SecretPlayWebSocketClient {
   bool _manualDisconnect = false;
   int _connGen = 0;
   int _reconnectAttempts = 0;
+  int _totalReconnects = 0;
+  int _lastRttMs = 0;
+  int _lastPingSentMs = 0;
+  DateTime? _connectedSince;
   String? _lastPeerDeviceId;
   String? _lastPeerPublicKey;
   Future<void> Function()? _reconnectCallback;
@@ -32,6 +36,9 @@ class SecretPlayWebSocketClient {
   String? get currentUrl => _lastUrl;
   String? get lastPeerDeviceId => _lastPeerDeviceId;
   String? get lastPeerPublicKey => _lastPeerPublicKey;
+  int get lastRttMs => _lastRttMs;
+  int get totalReconnects => _totalReconnects;
+  DateTime? get connectedSince => _connectedSince;
 
   ConnectionStatus _status = ConnectionStatus.disconnected;
   ConnectionStatus get status => _status;
@@ -62,6 +69,9 @@ class SecretPlayWebSocketClient {
   final StreamController<Map<String, dynamic>> _appUpdateController =
       StreamController<Map<String, dynamic>>.broadcast();
   Stream<Map<String, dynamic>> get onAppUpdate => _appUpdateController.stream;
+
+  final StreamController<int> _rttController = StreamController<int>.broadcast();
+  Stream<int> get onRttChange => _rttController.stream;
 
   void _setStatus(ConnectionStatus newStatus) {
     if (_status != newStatus) {
@@ -141,8 +151,9 @@ class SecretPlayWebSocketClient {
         },
       );
 
-      // Wait for the WebSocket handshake to complete (critical on Flutter Web / Chrome where WebSocket stays in CONNECTING state until open)
-      await _channel!.ready;
+      // Wait for the WebSocket handshake to complete with a strict 9s timeout so stalled
+      // mobile TLS handshakes fail fast and immediately reconnect on a fresh socket!
+      await _channel!.ready.timeout(const Duration(seconds: 9));
       if (gen != _connGen) return;
 
       _setStatus(ConnectionStatus.connected);
@@ -225,11 +236,18 @@ class SecretPlayWebSocketClient {
           final success = map['success'] == true;
           if (success) {
             _reconnectAttempts = 0;
+            _connectedSince = DateTime.now();
             _sessionEpoch = _normalizeEpoch(map['sessionEpoch']);
             _checkAndEmitPeerIdentity(map);
             final peerConnected = map['peerConnected'] == true;
             _setStatus(peerConnected ? ConnectionStatus.peerOnline : ConnectionStatus.authenticated);
             _flushPendingOutbound();
+            // Measure initial live RTT immediately upon auth!
+            sendRaw({
+              'type': 'ping',
+              'version': 1,
+              'timestamp': DateTime.now().millisecondsSinceEpoch,
+            });
             if (map['latestUpdate'] is Map<String, dynamic>) {
               _appUpdateController.add(map['latestUpdate'] as Map<String, dynamic>);
             }
@@ -288,6 +306,14 @@ class SecretPlayWebSocketClient {
         case 'pong':
           _probeTimer?.cancel();
           _probeTimer = null;
+          if (_lastPingSentMs > 0) {
+            final rtt = (DateTime.now().millisecondsSinceEpoch - _lastPingSentMs)
+                .clamp(1, 9999);
+            _lastRttMs = rtt;
+            if (!_rttController.isClosed) {
+              _rttController.add(rtt);
+            }
+          }
           break;
       }
     } catch (e) {
@@ -331,7 +357,7 @@ class SecretPlayWebSocketClient {
     }
     if (_status != ConnectionStatus.authenticated && _status != ConnectionStatus.peerOnline) return;
     _probeTimer?.cancel();
-    _probeTimer = Timer(const Duration(seconds: 6), () {
+    _probeTimer = Timer(const Duration(milliseconds: 3500), () {
       _probeTimer = null;
       debugPrint('[WS] Probe got no pong -> socket is dead, reconnecting');
       _reconnectAttempts = 0;
@@ -348,9 +374,29 @@ class SecretPlayWebSocketClient {
     }
   }
 
+  /// Forces an immediate clean WebSocket reconnect on user request.
+  void forceReconnectNow() {
+    if (_reconnectCallback == null) return;
+    _manualDisconnect = false;
+    _reconnectTimer?.cancel();
+    _reconnectAttempts = 0;
+    _totalReconnects++;
+    _closeSocketOnly();
+    _setStatus(ConnectionStatus.disconnected);
+    _reconnectCallback?.call();
+  }
+
   void sendRaw(Map<String, dynamic> payload) {
     final encoded = jsonEncode(payload);
-    final type = payload['type'];
+    final type = (payload['type'] as String?) ?? '';
+    sendEncoded(encoded, type: type);
+  }
+
+  /// Sends an already JSON-encoded frame without double-serializing large media envelopes.
+  void sendEncoded(String encoded, {required String type}) {
+    if (type == 'ping') {
+      _lastPingSentMs = DateTime.now().millisecondsSinceEpoch;
+    }
     final isAuthOrPing = type == 'auth' || type == 'ping';
     if (_channel != null &&
         (isAuthOrPing ||
@@ -389,12 +435,13 @@ class SecretPlayWebSocketClient {
     _closeSocketOnly();
     _setStatus(ConnectionStatus.disconnected);
     if (!_manualDisconnect && _reconnectCallback != null) {
+      _totalReconnects++;
       _reconnectTimer?.cancel();
-      final delaySec = _reconnectAttempts == 0
-          ? 1
-          : (_reconnectAttempts == 1 ? 2 : (_reconnectAttempts == 2 ? 4 : 6));
+      final delayMs = _reconnectAttempts == 0
+          ? 350
+          : (_reconnectAttempts == 1 ? 1100 : (_reconnectAttempts == 2 ? 2400 : 4500));
       _reconnectAttempts++;
-      _reconnectTimer = Timer(Duration(seconds: delaySec), () {
+      _reconnectTimer = Timer(Duration(milliseconds: delayMs), () {
         if (!_manualDisconnect && _status == ConnectionStatus.disconnected) {
           _reconnectCallback?.call();
         }
@@ -438,5 +485,6 @@ class SecretPlayWebSocketClient {
     _terminateController.close();
     _peerIdentityController.close();
     _appUpdateController.close();
+    _rttController.close();
   }
 }

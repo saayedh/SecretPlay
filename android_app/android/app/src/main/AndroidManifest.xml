@@ -52,7 +52,7 @@
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
     <application
-        android:label="SecretPlay"
+        android:label="FARHA"
         android:name="${applicationName}"
         android:icon="@drawable/ic_launcher_foreground"
         android:allowBackup="false"
@@ -64,6 +64,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
+            android:excludeFromRecents="true"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
             android:taskAffinity=""

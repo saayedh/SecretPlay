@@ -8,6 +8,7 @@ import '../../chat/widgets/cyber_sticker_sheet.dart';
 import '../drawing/ultimate_drawing_studio.dart';
 import '../ghost_touch_theme.dart';
 import '../models/hologram_models.dart';
+import '../presence/presence_beacon_studio.dart';
 import 'ghost_sticker_catalog.dart';
 import 'ghost_sticker_painter.dart';
 
@@ -58,6 +59,7 @@ class _GhostStickerStudioState extends State<GhostStickerStudio>
     with SingleTickerProviderStateMixin {
   late final AnimationController _sharedAnim;
   final TextEditingController _searchCtrl = TextEditingController();
+  final TextEditingController _captionCtrl = TextEditingController();
   final Map<String, Uint8List> _sigBytesCache = {};
   final math.Random _rng = math.Random();
 
@@ -68,6 +70,8 @@ class _GhostStickerStudioState extends State<GhostStickerStudio>
   late bool _flashOnScreen;
   late HologramStyle _hologramStyle;
   late int _durationSec;
+  GhostCloakMode _cloakMode = GhostCloakMode.open;
+  GhostVibePattern _vibePattern = GhostVibePattern.heartbeat;
 
   static const List<int> _durationPresets = [5, 7, 10, 15, 20];
 
@@ -90,7 +94,24 @@ class _GhostStickerStudioState extends State<GhostStickerStudio>
   void dispose() {
     _sharedAnim.dispose();
     _searchCtrl.dispose();
+    _captionCtrl.dispose();
     super.dispose();
+  }
+
+  void _cycleCloakMode() {
+    HapticFeedback.selectionClick();
+    const modes = GhostCloakMode.values;
+    setState(() {
+      _cloakMode = modes[(modes.indexOf(_cloakMode) + 1) % modes.length];
+    });
+  }
+
+  void _cycleVibePattern() {
+    HapticFeedback.selectionClick();
+    const vibes = GhostVibePattern.values;
+    setState(() {
+      _vibePattern = vibes[(vibes.indexOf(_vibePattern) + 1) % vibes.length];
+    });
   }
 
   Uint8List? _decodeSignature(SignatureSticker sig) {
@@ -164,6 +185,7 @@ class _GhostStickerStudioState extends State<GhostStickerStudio>
 
   Future<void> _sendSelected() async {
     HapticFeedback.lightImpact();
+    final customText = _captionCtrl.text.trim();
     if (_selectedSignature != null) {
       final sig = _selectedSignature!;
       Navigator.pop(
@@ -182,6 +204,10 @@ class _GhostStickerStudioState extends State<GhostStickerStudio>
           durationSec: _durationSec,
           signaturePngBase64: sig.pngBase64,
           signatureName: sig.name,
+          customCaption: customText,
+          cloakMode: _cloakMode,
+          vibePattern: _vibePattern,
+          isPresenceCheck: _cloakMode != GhostCloakMode.open,
         ),
       );
       return;
@@ -197,6 +223,11 @@ class _GhostStickerStudioState extends State<GhostStickerStudio>
         flashOnScreen: _flashOnScreen,
         hologramStyle: _hologramStyle,
         durationSec: _durationSec,
+        customCaption: customText,
+        cloakMode: _cloakMode,
+        vibePattern: _vibePattern,
+        isPresenceCheck:
+            _selectedSticker.category == GhostStickerCategory.presence,
       ),
     );
   }
@@ -310,6 +341,47 @@ class _GhostStickerStudioState extends State<GhostStickerStudio>
                           ],
                         ),
                       ),
+                      // Presence Beacon Studio quick switcher
+                      InkWell(
+                        onTap: () async {
+                          final beaconRes = await PresenceBeaconStudio.show(
+                            context,
+                            isFa: isFa,
+                          );
+                          if (beaconRes != null && context.mounted) {
+                            Navigator.of(context).pop(beaconRes);
+                          }
+                        },
+                        borderRadius: BorderRadius.circular(14),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 9, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: GhostPalette.neonGreen.withOpacity(0.16),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: GhostPalette.neonGreen.withOpacity(0.65),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.radar_rounded,
+                                  color: GhostPalette.neonGreen, size: 15),
+                              const SizedBox(width: 4),
+                              Text(
+                                isFa ? 'اعلام حضور' : 'Presence',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
                       // Surprise Me button
                       InkWell(
                         onTap: _pickSurprise,
@@ -576,6 +648,30 @@ class _GhostStickerStudioState extends State<GhostStickerStudio>
                         ),
                         if (_flashOnScreen) ...[
                           const SizedBox(height: 8),
+                          SizedBox(
+                            height: 32,
+                            child: TextField(
+                              controller: _captionCtrl,
+                              style: const TextStyle(
+                                  color: Colors.white, fontSize: 12),
+                              decoration: InputDecoration(
+                                hintText: isFa
+                                    ? '✍️ متن همراه استیکر روی صفحه مخاطب (اختیاری)...'
+                                    : '✍️ Custom message on partner screen (optional)...',
+                                hintStyle: const TextStyle(
+                                    color: Colors.white38, fontSize: 11),
+                                filled: true,
+                                fillColor: Colors.white.withOpacity(0.05),
+                                contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 0),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                  borderSide: BorderSide.none,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
                           Row(
                             children: [
                               Expanded(
@@ -584,7 +680,7 @@ class _GhostStickerStudioState extends State<GhostStickerStudio>
                                   borderRadius: BorderRadius.circular(10),
                                   child: Container(
                                     padding: const EdgeInsets.symmetric(
-                                        horizontal: 10, vertical: 5),
+                                        horizontal: 8, vertical: 5),
                                     decoration: BoxDecoration(
                                       color: Colors.white.withOpacity(0.06),
                                       borderRadius: BorderRadius.circular(10),
@@ -596,47 +692,91 @@ class _GhostStickerStudioState extends State<GhostStickerStudio>
                                     child: Row(
                                       children: [
                                         Icon(_hologramStyle.icon,
-                                            size: 14,
+                                            size: 13,
                                             color: GhostPalette.electricCyan),
-                                        const SizedBox(width: 6),
+                                        const SizedBox(width: 4),
                                         Expanded(
                                           child: Text(
-                                            '${isFa ? "افکت: " : "Effect: "}${_hologramStyle.label(isFa)}',
+                                            _hologramStyle.label(isFa),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: const TextStyle(
                                               color: Colors.white,
-                                              fontSize: 11,
+                                              fontSize: 10.5,
                                               fontWeight: FontWeight.w600,
                                             ),
                                           ),
                                         ),
-                                        const Icon(Icons.sync_rounded,
-                                            size: 13, color: Colors.white54),
                                       ],
                                     ),
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 8),
+                              const SizedBox(width: 6),
+                              InkWell(
+                                onTap: _cycleCloakMode,
+                                borderRadius: BorderRadius.circular(10),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 5),
+                                  decoration: BoxDecoration(
+                                    color: _cloakMode == GhostCloakMode.open
+                                        ? Colors.white.withOpacity(0.06)
+                                        : GhostPalette.amberGold
+                                            .withOpacity(0.18),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: _cloakMode == GhostCloakMode.open
+                                          ? Colors.white12
+                                          : GhostPalette.amberGold,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    _cloakMode.shortLabel(isFa),
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              InkWell(
+                                onTap: _cycleVibePattern,
+                                borderRadius: BorderRadius.circular(10),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 7, vertical: 5),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withOpacity(0.06),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: Colors.white12),
+                                  ),
+                                  child: const Icon(
+                                    Icons.vibration_rounded,
+                                    size: 14,
+                                    color: GhostPalette.neonPink,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
                               InkWell(
                                 onTap: _cycleDuration,
                                 borderRadius: BorderRadius.circular(10),
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(
-                                      horizontal: 10, vertical: 5),
+                                      horizontal: 8, vertical: 5),
                                   decoration: BoxDecoration(
                                     color: Colors.white.withOpacity(0.06),
                                     borderRadius: BorderRadius.circular(10),
                                     border: Border.all(color: Colors.white12),
                                   ),
                                   child: Text(
-                                    isFa
-                                        ? '$_durationSec ثانیه'
-                                        : '${_durationSec}s',
+                                    '${_durationSec}s',
                                     style: const TextStyle(
                                       color: GhostPalette.neonGreen,
-                                      fontSize: 11,
+                                      fontSize: 10.5,
                                       fontWeight: FontWeight.bold,
                                     ),
                                   ),

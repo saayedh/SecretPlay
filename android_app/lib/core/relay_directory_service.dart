@@ -106,6 +106,15 @@ class RelayDirectoryService {
     return res != null;
   }
 
+  /// Measures real HTTPS round-trip latency (ms) to the Cloudflare Relay root endpoint.
+  static Future<int?> measureRelayPingMs() async {
+    final sw = Stopwatch()..start();
+    final raw = await relayHttpGet('${AppConstants.cloudflareHttpBase}/');
+    sw.stop();
+    if (raw == null || raw.isEmpty) return null;
+    return sw.elapsedMilliseconds.clamp(1, 9999);
+  }
+
   /// Checks Cloudflare /version for newer app updates
   static Future<AppUpdateInfo?> checkForUpdate({bool forceShowIfCurrent = false}) async {
     final raw = await relayHttpGet('${AppConstants.cloudflareHttpBase}/version');
@@ -334,8 +343,8 @@ class RelayDirectoryService {
                 Expanded(
                   child: Text(
                     isFa
-                        ? 'آپدیت جدید SecretPlay (نسخه ${info.latestVersion})!'
-                        : 'SecretPlay Update Available (v${info.latestVersion})!',
+                        ? 'آپدیت جدید فرها FARHA (نسخه ${info.latestVersion})!'
+                        : 'FARHA Update Available (v${info.latestVersion})!',
                     style: const TextStyle(color: Colors.white, fontSize: 16),
                   ),
                 ),

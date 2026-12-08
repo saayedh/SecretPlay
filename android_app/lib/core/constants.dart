@@ -1,7 +1,7 @@
 class AppConstants {
-  static const String appName = 'SecretPlay';
-  static const String appVersion = '2.2.0';
-  static const int appBuildNumber = 11;
+  static const String appName = 'FARHA';
+  static const String appVersion = '2.4.0';
+  static const int appBuildNumber = 13;
 
   static const String cloudflareHttpBase =
       'https://secretplay-relay.jhadi1668.workers.dev';

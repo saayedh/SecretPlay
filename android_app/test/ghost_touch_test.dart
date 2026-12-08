@@ -12,15 +12,16 @@ import 'package:secretplay/ghost_touch/drawing/ultimate_drawing_studio.dart';
 import 'package:secretplay/ghost_touch/ghost_touch_theme.dart';
 import 'package:secretplay/ghost_touch/models/hologram_models.dart';
 import 'package:secretplay/ghost_touch/overlay/floating_hologram_experience.dart';
+import 'package:secretplay/ghost_touch/presence/presence_beacon_studio.dart';
 import 'package:secretplay/ghost_touch/stickers/ghost_sticker_catalog.dart';
 import 'package:secretplay/ghost_touch/stickers/ghost_sticker_painter.dart';
 import 'package:secretplay/ghost_touch/stickers/ghost_sticker_studio.dart';
 
 void main() {
   group('GhostStickerCatalog', () {
-    test('contains >= 60 unique animated vector stickers across all 6 categories', () {
+    test('contains >= 80 unique animated vector stickers across all 6 categories', () {
       const all = GhostStickerCatalog.all;
-      expect(all.length, greaterThanOrEqualTo(60));
+      expect(all.length, greaterThanOrEqualTo(80));
 
       final ids = all.map((e) => e.id).toSet();
       expect(ids.length, equals(all.length));
@@ -30,6 +31,10 @@ void main() {
         expect(items.length, greaterThanOrEqualTo(8),
             reason: 'Category ${cat.name} should have at least 8 stickers');
       }
+      expect(
+        GhostStickerCatalog.byCategory(GhostStickerCategory.presence).length,
+        greaterThanOrEqualTo(22),
+      );
     });
 
     test('resolves legacy v1 sticker IDs via GhostStickerCatalog and CyberStickerCatalog', () {
@@ -49,7 +54,7 @@ void main() {
       }
     });
 
-    test('all 66 GhostStickerPainter motifs paint cleanly onto Canvas without errors',
+    test('all 80 GhostStickerPainter motifs paint cleanly onto Canvas without errors',
         () {
       const progressPoints = [0.0, 0.25, 0.5, 0.85];
       for (final st in GhostStickerCatalog.all) {
@@ -150,6 +155,53 @@ void main() {
       );
       expect(plain.toEncryptedPayloadString(), equals('Hello'));
     });
+
+    test('PresenceSignalMeta round-trips and never collides with FlashCardData', () {
+      const meta = PresenceSignalMeta(
+        cloakMode: GhostCloakMode.veil,
+        vibePattern: GhostVibePattern.morseLove,
+        decoyTitle: '⚡ FARHA • همگام‌سازی انرژی مرحله',
+        isPresenceCheck: true,
+      );
+      final jsonStr = meta.toJsonString();
+      expect(FlashCardData.fromJsonString(jsonStr), isNull);
+
+      final parsed = PresenceSignalMeta.fromJsonString(jsonStr)!;
+      expect(parsed.cloakMode, equals(GhostCloakMode.veil));
+      expect(parsed.vibePattern, equals(GhostVibePattern.morseLove));
+      expect(parsed.decoyTitle, equals('⚡ FARHA • همگام‌سازی انرژی مرحله'));
+      expect(parsed.isPresenceCheck, isTrue);
+
+      final cloakedMsg = EphemeralChatMessage(
+        id: 'msg-cloak-1',
+        senderDeviceId: 'dev-a',
+        text: 'شرایط چطوره؟ آزادی؟ 🛡️',
+        contentType: ChatContentType.sticker,
+        stickerId: 'presence_safe_check',
+        isFlashScreen: true,
+        cloakMode: 'veil',
+        vibePattern: 'morseLove',
+        decoyTitle: '⚡ FARHA • همگام‌سازی انرژی مرحله',
+        cardDataJson: jsonStr,
+        timestamp: 1700000000000,
+        isMe: true,
+      );
+      final restoredStorage =
+          EphemeralChatMessage.fromStorageJson(cloakedMsg.toStorageJson());
+      expect(restoredStorage.cloakMode, equals('veil'));
+      expect(restoredStorage.vibePattern, equals('morseLove'));
+
+      final restoredEncrypted = EphemeralChatMessage.fromDecryptedPayload(
+        id: cloakedMsg.id,
+        senderDeviceId: cloakedMsg.senderDeviceId,
+        decryptedText: cloakedMsg.toEncryptedPayloadString(),
+        timestamp: cloakedMsg.timestamp,
+        isMe: false,
+      );
+      expect(restoredEncrypted.cloakMode, equals('veil'));
+      expect(restoredEncrypted.vibePattern, equals('morseLove'));
+      expect(restoredEncrypted.decoyTitle, contains('FARHA'));
+    });
   });
 
   group('GhostTouchPreferences', () {
@@ -203,18 +255,27 @@ void main() {
           equals(['org.telegram.messenger', 'com.android.chrome']));
     });
 
-    test('GhostReactionMeta resolves distinct verified stickers for all 5 reaction types', () {
+    test('GhostReactionMeta resolves verified stickers for all 8 reaction & presence status keys', () {
       final validIds = GhostStickerCatalog.all.map((e) => e.id).toSet();
-      final keys = ['heart', 'mega_heart', 'spark', 'bolt', 'hug'];
-      final stickersSeen = <String>{};
+      final keys = [
+        'heart',
+        'mega_heart',
+        'spark',
+        'bolt',
+        'hug',
+        'status_free',
+        'status_soon',
+        'status_busy',
+      ];
+      final seenKeys = <String>{};
       for (final k in keys) {
         final meta = GhostReactionMeta.of(k);
         expect(meta.key, equals(k));
         expect(validIds.contains(meta.stickerId), isTrue,
             reason: 'Sticker ${meta.stickerId} for reaction $k must exist in catalog');
-        stickersSeen.add(meta.stickerId);
+        seenKeys.add(meta.key);
       }
-      expect(stickersSeen.length, equals(5));
+      expect(seenKeys.length, equals(8));
     });
   });
 
@@ -288,6 +349,86 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 200));
       expect(find.byType(GhostStickerArtwork), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('FloatingHologramExperience enforces Hold-to-Reveal Privacy Veil & 1-tap Status Replies',
+        (tester) async {
+      String? statusReplied;
+      const pMeta = PresenceSignalMeta(
+        cloakMode: GhostCloakMode.veil,
+        vibePattern: GhostVibePattern.morseLove,
+        decoyTitle: '⚡ FARHA • همگام‌سازی انرژی مرحله',
+        isPresenceCheck: true,
+      );
+      final veiledMsg = EphemeralChatMessage(
+        senderDeviceId: 'peer-1',
+        text: 'دلم برات خیلی تنگ شده عزیزم',
+        contentType: ChatContentType.sticker,
+        stickerId: 'presence_safe_check',
+        isFlashScreen: true,
+        cloakMode: 'veil',
+        vibePattern: 'morseLove',
+        decoyTitle: pMeta.decoyTitle,
+        cardDataJson: pMeta.toJsonString(),
+        timestamp: 1700000000000,
+        isMe: false,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: FloatingHologramExperience(
+              message: veiledMsg,
+              isFa: true,
+              onDismiss: () {},
+              onQuickReaction: (r) => statusReplied = r,
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 550));
+
+      // Secret message MUST NOT be visible while veil is locked!
+      expect(find.text('دلم برات خیلی تنگ شده عزیزم'), findsNothing);
+      expect(find.textContaining('نگه‌داشتن انگشت'), findsOneWidget);
+
+      // Hold finger on the privacy veil to reveal!
+      await tester.longPress(find.textContaining('نگه‌داشتن انگشت'));
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.text('دلم برات خیلی تنگ شده عزیزم'), findsOneWidget);
+      expect(find.textContaining('آزادم'), findsOneWidget);
+
+      await tester.tap(find.textContaining('آزادم'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(statusReplied, equals('status_free'));
+
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('PresenceBeaconStudio renders cleanly on 390x844 and toggles Stranger vs Partner view',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: PresenceBeaconStudio(isFa: true),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.textContaining('اعلام حضور هوشمند'), findsOneWidget);
+      expect(find.textContaining('نمای دید غریبه'), findsOneWidget);
+
+      await tester.tap(find.textContaining('تست رمزگشایی'));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.textContaining('نمای بازشده برای یار'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox());
     });

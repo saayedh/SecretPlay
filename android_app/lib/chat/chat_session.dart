@@ -17,7 +17,7 @@ class ChatSessionNotifier extends StateNotifier<List<EphemeralChatMessage>> {
   final CryptoService _cryptoService;
   final SecretPlayWebSocketClient _wsClient;
   final AutoLockService _autoLockService;
-  final KeystoreService _keystore = KeystoreService();
+  final KeystoreService _keystore;
 
   String? _myDeviceId;
   String? _peerDeviceId;
@@ -32,6 +32,7 @@ class ChatSessionNotifier extends StateNotifier<List<EphemeralChatMessage>> {
   final List<Map<String, dynamic>> _pendingInbound = [];
   Future<void> _inboundChain = Future.value();
   Timer? _persistDebounce;
+  Timer? _outboxDebounce;
 
   /// Cloudflare WebSockets reject frames > 1 MiB; keep a safe margin.
   static const int maxWireFrameChars = 900000;
@@ -52,9 +53,11 @@ class ChatSessionNotifier extends StateNotifier<List<EphemeralChatMessage>> {
     required CryptoService cryptoService,
     required SecretPlayWebSocketClient wsClient,
     required AutoLockService autoLockService,
+    KeystoreService? keystore,
   })  : _cryptoService = cryptoService,
         _wsClient = wsClient,
         _autoLockService = autoLockService,
+        _keystore = keystore ?? KeystoreService(),
         super([]) {
     _initListeners();
   }
@@ -107,6 +110,7 @@ class ChatSessionNotifier extends StateNotifier<List<EphemeralChatMessage>> {
     final clean = roomToken.trim().toUpperCase();
     final nextRoom = clean.isEmpty ? 'default' : clean;
     if (_currentRoomToken == nextRoom && state.isNotEmpty) return;
+    _flushOutboxNow();
 
     _roomHistories[_currentRoomToken] = state;
     _currentRoomToken = nextRoom;
@@ -159,9 +163,23 @@ class ChatSessionNotifier extends StateNotifier<List<EphemeralChatMessage>> {
   }
 
   void _persistOutbox() {
+    // Debounce outbox persistence by 250ms: in live online chat, msg_ack arrives in ~50-90ms
+    // and removes the envelope before disk I/O runs, saving 2 Keystore writes per message!
+    _outboxDebounce?.cancel();
     final room = _currentRoomToken;
-    final snapshot = _unackedEnvelopes.values.toList();
-    _keystore.saveRoomOutbox(room, jsonEncode(snapshot)).catchError((_) {});
+    _outboxDebounce = Timer(const Duration(milliseconds: 250), () {
+      final snapshot = _unackedEnvelopes.values.toList();
+      _keystore.saveRoomOutbox(room, jsonEncode(snapshot)).catchError((_) {});
+    });
+  }
+
+  void _flushOutboxNow() {
+    if (_outboxDebounce?.isActive ?? false) {
+      _outboxDebounce?.cancel();
+      final room = _currentRoomToken;
+      final snapshot = _unackedEnvelopes.values.toList();
+      _keystore.saveRoomOutbox(room, jsonEncode(snapshot)).catchError((_) {});
+    }
   }
 
   void _retryUnackedEnvelopes() {
@@ -226,6 +244,7 @@ class ChatSessionNotifier extends StateNotifier<List<EphemeralChatMessage>> {
 
   Future<void> clearCurrentRoomHistoryPermanently() async {
     _persistDebounce?.cancel();
+    _outboxDebounce?.cancel();
     state = [];
     _roomHistories.remove(_currentRoomToken);
     _unackedEnvelopes.clear();
@@ -262,6 +281,9 @@ class ChatSessionNotifier extends StateNotifier<List<EphemeralChatMessage>> {
       hologramStyle: old.hologramStyle,
       cardDataJson: old.cardDataJson,
       displayDurationSec: old.displayDurationSec,
+      cloakMode: old.cloakMode,
+      vibePattern: old.vibePattern,
+      decoyTitle: old.decoyTitle,
     );
   }
 
@@ -307,6 +329,9 @@ class ChatSessionNotifier extends StateNotifier<List<EphemeralChatMessage>> {
     String? hologramStyle,
     String? cardDataJson,
     int? displayDurationSec,
+    String? cloakMode,
+    String? vibePattern,
+    String? decoyTitle,
   }) async {
     if (contentType == ChatContentType.text && text.trim().isEmpty) return false;
     if (_peerPublicKeyBase64 == null || _myIdentityKeyPair == null) {
@@ -337,6 +362,9 @@ class ChatSessionNotifier extends StateNotifier<List<EphemeralChatMessage>> {
       hologramStyle: hologramStyle,
       cardDataJson: cardDataJson,
       displayDurationSec: displayDurationSec,
+      cloakMode: cloakMode,
+      vibePattern: vibePattern,
+      decoyTitle: decoyTitle,
       timestamp: now,
       isMe: true,
       status: MessageDeliveryStatus.sending,
@@ -370,7 +398,8 @@ class ChatSessionNotifier extends StateNotifier<List<EphemeralChatMessage>> {
         'timestamp': DateTime.now().millisecondsSinceEpoch,
       };
 
-      final frameSize = jsonEncode(wirePayload).length;
+      final encodedFrame = jsonEncode(wirePayload);
+      final frameSize = encodedFrame.length;
       if (frameSize > maxWireFrameChars) {
         debugPrint('[Chat] Message too large for relay ($frameSize chars) - not sent');
         _setRoomState([
@@ -384,7 +413,7 @@ class ChatSessionNotifier extends StateNotifier<List<EphemeralChatMessage>> {
       _unackedEnvelopes[outgoingMsg.id] = wirePayload;
       _lastSentAt[outgoingMsg.id] = DateTime.now().millisecondsSinceEpoch;
       _persistOutbox();
-      _wsClient.sendRaw(wirePayload);
+      _wsClient.sendEncoded(encodedFrame, type: 'msg');
       // Stays "sending" (clock icon) until the relay confirms it has stored/forwarded it.
       lastSendError = null;
       return true;
@@ -533,9 +562,14 @@ class ChatSessionNotifier extends StateNotifier<List<EphemeralChatMessage>> {
 
       if (msg.isFlashScreen) {
         _flashStreamController.add(msg);
+        final isCloaked = msg.cloakMode != null && msg.cloakMode != 'open';
         await _autoLockService.wakeScreenForFlashMessage(
-          title: '⚡ SecretPlay Live Flash',
-          subtitle: msg.text.isNotEmpty ? msg.text : 'پیام هولوگرافیک روی صفحه دریافت شد!',
+          title: isCloaked
+              ? (msg.decoyTitle ?? '⚡ FARHA • همگام‌سازی انرژی مرحله')
+              : '⚡ FARHA Live Flash',
+          subtitle: isCloaked
+              ? 'برای همگام‌سازی ضربه بزنید ⚡'
+              : (msg.text.isNotEmpty ? msg.text : 'پیام هولوگرافیک روی صفحه دریافت شد!'),
         );
       }
     } catch (e) {
@@ -553,6 +587,7 @@ class ChatSessionNotifier extends StateNotifier<List<EphemeralChatMessage>> {
   /// Strict memory purge: Wipes all ephemeral messages and key references from memory
   void clearSession() {
     _persistDebounce?.cancel();
+    _outboxDebounce?.cancel();
     state = [];
     _roomHistories.clear();
     _seenMsgIds.clear();

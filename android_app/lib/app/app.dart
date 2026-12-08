@@ -187,6 +187,9 @@ class _SecretPlayAppState extends ConsumerState<SecretPlayApp> with WidgetsBindi
       }
 
       final eventType = map['eventType'] as String? ?? '';
+      if (_autoLockService.isLocked) {
+        _autoLockService.markCovertUnreadSignal(true);
+      }
       // Avoid duplicate overlay if PrivateChatScreen is actively open AND connected to peer room
       final chatHandlesLive = PrivateChatScreen.isChatScreenActive &&
           ref.read(wsClientProvider).status == ConnectionStatus.peerOnline;
@@ -214,7 +217,7 @@ class _SecretPlayAppState extends ConsumerState<SecretPlayApp> with WidgetsBindi
           _autoLockService.triggerHeartbeatVibration();
         }
         _stealthPillHideTimer?.cancel();
-        setState(() => _globalStealthBannerText = '🎮 Cyber Circuit • جایزه الماس روزانه آماده است! 💎');
+        setState(() => _globalStealthBannerText = '🎮 FARHA • جایزه الماس روزانه آماده است! 💎');
         _stealthPillHideTimer = Timer(const Duration(seconds: 4), () {
           if (mounted) setState(() => _globalStealthBannerText = null);
         });
@@ -231,9 +234,14 @@ class _SecretPlayAppState extends ConsumerState<SecretPlayApp> with WidgetsBindi
         final stickerId = map['stickerId'] as String?;
         final holoStr = map['hologramStyle'] as String?;
         final cardDataJson = map['cardDataJson'] as String?;
+        final parsedCard = FlashCardData.fromJsonString(cardDataJson);
+        final pMeta = PresenceSignalMeta.fromJsonString(cardDataJson);
+        final rawCloak = (map['cloakMode'] as String?) ?? pMeta?.cloakMode.name;
+        final rawVibe = (map['vibePattern'] as String?) ?? pMeta?.vibePattern.name;
+        final rawDecoy = (map['decoyTitle'] as String?) ?? pMeta?.decoyTitle;
         final flashSec = (map['flashSeconds'] as int?) ??
             GhostTouchPreferencesService.instance.current.displayDurationSec;
-        final cType = (cardDataJson != null && cardDataJson.isNotEmpty)
+        final cType = parsedCard != null
             ? ChatContentType.flashCard
             : ((stickerId != null && stickerId.isNotEmpty)
                 ? ChatContentType.sticker
@@ -252,6 +260,9 @@ class _SecretPlayAppState extends ConsumerState<SecretPlayApp> with WidgetsBindi
               ? cardDataJson
               : null,
           displayDurationSec: flashSec,
+          cloakMode: rawCloak,
+          vibePattern: rawVibe,
+          decoyTitle: rawDecoy,
           isFlashScreen: true,
           timestamp: DateTime.now().millisecondsSinceEpoch,
           isMe: false,
@@ -291,14 +302,28 @@ class _SecretPlayAppState extends ConsumerState<SecretPlayApp> with WidgetsBindi
       }
       _connectInboxWebSocket();
     }
-    final shouldObscure = AutoLockService().strictBackgroundAutoLock &&
-        (state == AppLifecycleState.paused || state == AppLifecycleState.hidden);
+    final shouldObscure = !_autoLockService.isLocked &&
+        (state == AppLifecycleState.inactive ||
+            state == AppLifecycleState.paused ||
+            state == AppLifecycleState.hidden);
     if (_obscureScreen != shouldObscure && mounted) {
       setState(() => _obscureScreen = shouldObscure);
     }
   }
 
   void _handleGlobalLock(String reason) {
+    _heartbeatHideTimer?.cancel();
+    _stealthPillHideTimer?.cancel();
+    if (mounted) {
+      setState(() {
+        _globalFlashMessage = null;
+        _globalReactionMeta = null;
+        _globalStealthBannerText = null;
+      });
+    }
+    try {
+      ref.read(wsClientProvider).disconnect();
+    } catch (_) {}
     final nav = _navigatorKey.currentState;
     if (nav != null) {
       nav.pushAndRemoveUntil(
@@ -311,7 +336,7 @@ class _SecretPlayAppState extends ConsumerState<SecretPlayApp> with WidgetsBindi
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'SecretPlay',
+      title: 'FARHA',
       navigatorKey: _navigatorKey,
       debugShowCheckedModeBanner: false,
       theme: AppThemes.gameTheme,
@@ -322,14 +347,51 @@ class _SecretPlayAppState extends ConsumerState<SecretPlayApp> with WidgetsBindi
           children: [
             if (child != null) child,
             if (_obscureScreen)
-              const Positioned.fill(
+              Positioned.fill(
                 child: ColoredBox(
-                  color: Colors.black,
+                  color: const Color(0xFF07080D),
                   child: Center(
-                    child: Icon(
-                      Icons.shield_rounded,
-                      color: Color(0xFF00FFA3),
-                      size: 64,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 56,
+                          height: 56,
+                          decoration: BoxDecoration(
+                            gradient: const LinearGradient(
+                              colors: [Color(0xFF00FFA3), Color(0xFF00E5FF)],
+                            ),
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: const Icon(
+                            Icons.gamepad_rounded,
+                            color: Colors.black,
+                            size: 30,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'FARHA',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 2.2,
+                            decoration: TextDecoration.none,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          'GAME PAUSED',
+                          style: TextStyle(
+                            color: Color(0xFF00E5FF),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1.4,
+                            decoration: TextDecoration.none,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),

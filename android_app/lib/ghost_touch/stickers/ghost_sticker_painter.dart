@@ -1164,6 +1164,232 @@ class GhostStickerPainter extends CustomPainter {
         _drawBurstRays(canvas, c, r, p1, p2, 10);
         _drawStar(canvas, c, r * 0.56, 4, Colors.white);
         break;
+
+      case StickerMotif.safeShieldCheck:
+        _drawEnergyRings(canvas, c, r * 1.02, p1, p2, count: 2);
+        final shield = Path()
+          ..moveTo(c.dx, c.dy - r * 0.72)
+          ..lineTo(c.dx + r * 0.62, c.dy - r * 0.44)
+          ..quadraticBezierTo(c.dx + r * 0.58, c.dy + r * 0.36, c.dx, c.dy + r * 0.78)
+          ..quadraticBezierTo(c.dx - r * 0.58, c.dy + r * 0.36, c.dx - r * 0.62, c.dy - r * 0.44)
+          ..close();
+        canvas.drawPath(
+          shield,
+          Paint()
+            ..shader = ui.Gradient.linear(
+              c.translate(0, -r),
+              c.translate(0, r),
+              [p1.withOpacity(0.85), p2.withOpacity(0.55)],
+            ),
+        );
+        canvas.drawPath(
+          shield,
+          Paint()
+            ..color = Colors.white.withOpacity(0.8)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.2,
+        );
+        final check = Path()
+          ..moveTo(c.dx - r * 0.25, c.dy + r * 0.02)
+          ..lineTo(c.dx - r * 0.05, c.dy + r * 0.22)
+          ..lineTo(c.dx + r * 0.30, c.dy - r * 0.16);
+        canvas.drawPath(
+          check,
+          Paint()
+            ..color = Colors.white
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 3.2
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round,
+        );
+        break;
+
+      case StickerMotif.secretKnockRipple:
+        for (int i = 0; i < 3; i++) {
+          final wave = ((progress + i * 0.33) % 1.0);
+          canvas.drawCircle(
+            c,
+            r * (0.22 + wave * 0.78),
+            Paint()
+              ..color = (i.isEven ? p1 : p2).withOpacity((1.0 - wave) * 0.85)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 2.6,
+          );
+        }
+        canvas.drawCircle(c, r * 0.26, Paint()..color = p1);
+        _drawStar(canvas, c, r * 0.18, 4, Colors.white);
+        break;
+
+      case StickerMotif.cyberTwinEyes:
+        final blink = (math.sin(_phase).abs() > 0.92) ? 0.18 : 1.0;
+        for (final side in [-1.0, 1.0]) {
+          final ec = c.translate(side * r * 0.38, -r * 0.04);
+          canvas.drawOval(
+            Rect.fromCenter(center: ec, width: r * 0.56, height: r * 0.38 * blink),
+            Paint()..color = p1,
+          );
+          canvas.drawCircle(
+            ec.translate(math.sin(_phase) * r * 0.06, 0),
+            r * 0.11 * blink,
+            Paint()..color = Colors.white,
+          );
+        }
+        _drawSparkles(canvas, c, r * 0.85, p2, 5);
+        break;
+
+      case StickerMotif.coffeeHeartSteam:
+        final cupRect = RRect.fromRectAndCorners(
+          Rect.fromCenter(center: c.translate(0, r * 0.26), width: r * 0.96, height: r * 0.72),
+          bottomLeft: Radius.circular(r * 0.32),
+          bottomRight: Radius.circular(r * 0.32),
+          topLeft: Radius.circular(r * 0.08),
+          topRight: Radius.circular(r * 0.08),
+        );
+        canvas.drawRRect(cupRect, Paint()..color = p1);
+        canvas.drawArc(
+          Rect.fromCenter(center: c.translate(r * 0.48, r * 0.24), width: r * 0.42, height: r * 0.42),
+          -math.pi / 2,
+          math.pi,
+          false,
+          Paint()..color = p1..style = PaintingStyle.stroke..strokeWidth = 3.0,
+        );
+        final floatY = -r * (0.36 + 0.14 * math.sin(_phase));
+        _drawGradientHeart(canvas, c.translate(0, floatY), r * 0.28, p2, p1, glow: true);
+        break;
+
+      case StickerMotif.moonStarWhisper:
+        final moonPath = Path()
+          ..addOval(Rect.fromCircle(center: c, radius: r * 0.68));
+        final cutPath = Path()
+          ..addOval(Rect.fromCircle(center: c.translate(r * 0.28, -r * 0.16), radius: r * 0.58));
+        final crescent = Path.combine(PathOperation.difference, moonPath, cutPath);
+        canvas.drawPath(crescent, Paint()..color = p1);
+        _drawStar(canvas, c.translate(r * 0.36, -r * 0.28 + math.sin(_phase) * 3), r * 0.20, 4, p2);
+        _drawStar(canvas, c.translate(r * 0.56, r * 0.16 - math.cos(_phase) * 3), r * 0.13, 4, Colors.white);
+        break;
+
+      case StickerMotif.radiantSunHello:
+        _drawBurstRays(canvas, c, r * 0.96, p1, p2, 12, bloomProgress: 0.5 + 0.2 * math.sin(_phase));
+        canvas.drawCircle(
+          c,
+          r * 0.44,
+          Paint()..shader = ui.Gradient.radial(c, r * 0.46, [Colors.white, p1, p2], const [0.0, 0.6, 1.0]),
+        );
+        break;
+
+      case StickerMotif.cipherHexSeal:
+        _drawPolygon(canvas, c, r * 0.82, 6, _phase * 0.5, p1, strokeWidth: 2.6);
+        _drawPolygon(canvas, c, r * 0.60, 6, -_phase * 0.5, p2, strokeWidth: 2.0);
+        _drawGradientHeart(canvas, c, r * 0.30, p2, p1, glow: true);
+        break;
+
+      case StickerMotif.morseHeartPulse:
+        _drawGradientHeart(canvas, c.translate(0, -r * 0.14), r * (0.44 + _pulse * 0.08), p1, p2, glow: true);
+        final yBar = c.dy + r * 0.56;
+        canvas.drawCircle(Offset(c.dx - r * 0.52, yBar), r * 0.08, Paint()..color = p2);
+        canvas.drawCircle(Offset(c.dx - r * 0.26, yBar), r * 0.08, Paint()..color = Colors.white);
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(center: Offset(c.dx + r * 0.14, yBar), width: r * 0.42, height: r * 0.14),
+            Radius.circular(r * 0.08),
+          ),
+          Paint()..color = p1,
+        );
+        canvas.drawCircle(Offset(c.dx + r * 0.54, yBar), r * 0.08, Paint()..color = p2);
+        break;
+
+      case StickerMotif.urgentSignalFlare:
+        _drawBurstRays(canvas, c, r * 0.98, p1, p2, 8);
+        _drawPolygon(canvas, c, r * 0.56, 3, -math.pi / 2, p1, filled: true, secondary: p2);
+        canvas.drawCircle(c.translate(0, r * 0.14), r * 0.07, Paint()..color = Colors.white);
+        canvas.drawLine(
+          c.translate(0, -r * 0.20),
+          c.translate(0, r * 0.02),
+          Paint()..color = Colors.white..strokeWidth = 3.0..strokeCap = StrokeCap.round,
+        );
+        break;
+
+      case StickerMotif.amberPauseShield:
+        canvas.drawCircle(c, r * 0.72, Paint()..color = p1.withOpacity(0.22));
+        canvas.drawCircle(
+          c,
+          r * 0.72,
+          Paint()..color = p1..style = PaintingStyle.stroke..strokeWidth = 2.8,
+        );
+        for (final dx in [-r * 0.18, r * 0.18]) {
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(
+              Rect.fromCenter(center: c.translate(dx, 0), width: r * 0.16, height: r * 0.58),
+              Radius.circular(r * 0.08),
+            ),
+            Paint()..color = Colors.white,
+          );
+        }
+        break;
+
+      case StickerMotif.emeraldOpenPortal:
+        _drawGalaxySpiral(canvas, c, r * 0.88, p1, p2);
+        canvas.drawCircle(c, r * 0.30, Paint()..color = p1);
+        _drawStar(canvas, c, r * 0.22, 4, Colors.white);
+        break;
+
+      case StickerMotif.twinSoulTether:
+        final leftPt = c.translate(-r * 0.52, math.sin(_phase) * r * 0.12);
+        final rightPt = c.translate(r * 0.52, -math.sin(_phase) * r * 0.12);
+        final tether = Path()
+          ..moveTo(leftPt.dx, leftPt.dy)
+          ..cubicTo(
+            c.dx - r * 0.15,
+            c.dy - r * 0.48 * math.cos(_phase),
+            c.dx + r * 0.15,
+            c.dy + r * 0.48 * math.cos(_phase),
+            rightPt.dx,
+            rightPt.dy,
+          );
+        canvas.drawPath(
+          tether,
+          Paint()..color = Colors.white70..style = PaintingStyle.stroke..strokeWidth = 2.4,
+        );
+        _drawGradientHeart(canvas, leftPt, r * 0.28, p1, p2, glow: true);
+        _drawGradientHeart(canvas, rightPt, r * 0.28, p2, p1, glow: true);
+        break;
+
+      case StickerMotif.holoWhisperCrystal:
+        final bubble = RRect.fromRectAndRadius(
+          Rect.fromCenter(center: c.translate(0, -r * 0.06), width: r * 1.24, height: r * 0.86),
+          Radius.circular(r * 0.34),
+        );
+        canvas.drawRRect(bubble, Paint()..color = p1.withOpacity(0.28));
+        canvas.drawRRect(
+          bubble,
+          Paint()..color = p2..style = PaintingStyle.stroke..strokeWidth = 2.4,
+        );
+        for (int i = -1; i <= 1; i++) {
+          final bounce = math.sin(_phase * 2 + i) * r * 0.06;
+          canvas.drawCircle(
+            c.translate(i * r * 0.26, -r * 0.06 + bounce),
+            r * 0.08,
+            Paint()..color = Colors.white,
+          );
+        }
+        break;
+
+      case StickerMotif.moodAuroraRing:
+        for (int i = 0; i < 3; i++) {
+          canvas.save();
+          canvas.translate(c.dx, c.dy);
+          canvas.rotate(_phase * (i.isEven ? 0.5 : -0.5) + i * 0.8);
+          canvas.drawOval(
+            Rect.fromCenter(center: Offset.zero, width: r * (1.45 - i * 0.22), height: r * (0.76 + i * 0.14)),
+            Paint()
+              ..color = (i.isEven ? p1 : p2).withOpacity(0.7)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 2.4,
+          );
+          canvas.restore();
+        }
+        canvas.drawCircle(c, r * 0.18, Paint()..color = Colors.white);
+        break;
     }
   }
 

@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:local_auth/local_auth.dart';
 import '../../cryptography/crypto_service.dart';
 import '../../security/keystore_service.dart';
 import '../../security/auto_lock_service.dart';
@@ -15,9 +18,14 @@ class PasswordAuthScreen extends StatefulWidget {
   State<PasswordAuthScreen> createState() => _PasswordAuthScreenState();
 }
 
-class _PasswordAuthScreenState extends State<PasswordAuthScreen> {
+class _PasswordAuthScreenState extends State<PasswordAuthScreen>
+    with SingleTickerProviderStateMixin {
   final KeystoreService _keystore = KeystoreService();
   final CryptoService _crypto = CryptoService();
+  final LocalAuthentication _localAuth = LocalAuthentication();
+  final FocusNode _keyboardFocusNode = FocusNode();
+
+  late final AnimationController _shakeCtrl;
 
   String _enteredPin = '';
   int _failedAttempts = 0;
@@ -25,11 +33,50 @@ class _PasswordAuthScreenState extends State<PasswordAuthScreen> {
   Timer? _lockoutTimer;
   String? _errorMessage;
   bool _isBusy = false;
+  bool _biometricAvailable = false;
 
   @override
   void initState() {
     super.initState();
+    _shakeCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 420),
+    );
     AutoLockService().addLockListener(_onAutoLock);
+    if (!widget.isFirstTimeSetup && !kIsWeb) {
+      _checkBiometricSupport();
+    }
+  }
+
+  Future<void> _checkBiometricSupport() async {
+    try {
+      final supported = await _localAuth.isDeviceSupported();
+      final canCheck = await _localAuth.canCheckBiometrics;
+      if (mounted && supported && canCheck) {
+        setState(() => _biometricAvailable = true);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _unlockWithBiometrics() async {
+    if (_lockoutSeconds > 0 || _isBusy || widget.isFirstTimeSetup) return;
+    AutoLockService().setAuthenticatingBiometrics(true);
+    try {
+      final ok = await _localAuth.authenticate(
+        localizedReason: 'برای باز کردن گاوصندوق فرها (FARHA) اثر انگشت را لمس کنید',
+        options: const AuthenticationOptions(
+          biometricOnly: true,
+          stickyAuth: true,
+        ),
+      );
+      AutoLockService().setAuthenticatingBiometrics(false);
+      if (ok && mounted) {
+        HapticFeedback.mediumImpact();
+        await _proceedToApp(decoyMode: false);
+      }
+    } catch (_) {
+      AutoLockService().setAuthenticatingBiometrics(false);
+    }
   }
 
   @override
@@ -37,6 +84,8 @@ class _PasswordAuthScreenState extends State<PasswordAuthScreen> {
     AutoLockService().removeLockListener(_onAutoLock);
     _enteredPin = '';
     _lockoutTimer?.cancel();
+    _shakeCtrl.dispose();
+    _keyboardFocusNode.dispose();
     super.dispose();
   }
 
@@ -44,6 +93,32 @@ class _PasswordAuthScreenState extends State<PasswordAuthScreen> {
     if (mounted) {
       setState(() => _enteredPin = '');
     }
+  }
+
+  KeyEventResult _handleHardwareKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.escape) {
+      Navigator.of(context).maybePop();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.backspace) {
+      _onBackspace();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
+      if (_enteredPin.length == 4) _submit();
+      return KeyEventResult.handled;
+    }
+    final label = event.character ?? key.keyLabel;
+    if (label.length == 1) {
+      final code = label.codeUnitAt(0);
+      if (code >= 48 && code <= 57) {
+        _onDigitPressed(label);
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
   }
 
   void _startLockout(int seconds) {
@@ -132,6 +207,7 @@ class _PasswordAuthScreenState extends State<PasswordAuthScreen> {
           await _proceedToApp(decoyMode: true);
         } else {
           HapticFeedback.heavyImpact();
+          _shakeCtrl.forward(from: 0);
           _failedAttempts++;
           if (_failedAttempts >= 5) {
             _startLockout(15);
@@ -165,181 +241,281 @@ class _PasswordAuthScreenState extends State<PasswordAuthScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: Container(
-        decoration: const BoxDecoration(
-          gradient: RadialGradient(
-            center: Alignment(0.0, -0.5),
-            radius: 1.1,
-            colors: [Color(0xFF14182E), Color(0xFF07080D)],
+    return Focus(
+      focusNode: _keyboardFocusNode,
+      autofocus: true,
+      onKeyEvent: _handleHardwareKey,
+      child: Scaffold(
+        body: Container(
+          decoration: const BoxDecoration(
+            gradient: RadialGradient(
+              center: Alignment(0.0, -0.5),
+              radius: 1.15,
+              colors: [Color(0xFF151A34), Color(0xFF07080D)],
+            ),
           ),
-        ),
-        child: SafeArea(
-          child: Column(
-            children: [
-              Align(
-                alignment: Alignment.topLeft,
-                child: IconButton(
-                  icon: const Icon(Icons.close_rounded, color: Colors.white60),
-                  onPressed: () => Navigator.of(context).pop(),
+          child: SafeArea(
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.close_rounded, color: Colors.white60),
+                        tooltip: 'بازگشت به بازی (Esc)',
+                        onPressed: () => Navigator.of(context).pop(),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF00FFA3).withOpacity(0.10),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: const Color(0xFF00FFA3).withOpacity(0.35),
+                          ),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.shield_rounded,
+                                color: Color(0xFF00FFA3), size: 13),
+                            SizedBox(width: 5),
+                            Text(
+                              'ZERO-TRACE VAULT',
+                              style: TextStyle(
+                                color: Color(0xFF00FFA3),
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 1.0,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              Expanded(
-                child: Center(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.symmetric(horizontal: 28.0),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Container(
-                          width: 68,
-                          height: 68,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            gradient: const LinearGradient(
-                              colors: [Color(0xFF00FFA3), Color(0xFF00E5FF)],
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: const Color(0xFF00E5FF).withOpacity(0.35),
-                                blurRadius: 20,
+                Expanded(
+                  child: Center(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.symmetric(horizontal: 28.0),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Container(
+                            width: 72,
+                            height: 72,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              gradient: const LinearGradient(
+                                colors: [Color(0xFF00FFA3), Color(0xFF00E5FF)],
                               ),
-                            ],
-                          ),
-                          child: const Icon(Icons.lock_open_rounded, color: Colors.black, size: 32),
-                        ),
-                        const SizedBox(height: 18),
-                        Text(
-                          widget.isFirstTimeSetup ? 'انتخاب پین ۴ رقمی ورود' : 'گاوصندوق SecretPlay',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 22,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          widget.isFirstTimeSetup
-                              ? 'یک کد ۴ رقمی ساده برای باز کردن سریع گفتگو انتخاب کنید'
-                              : 'پین ۴ رقمی خود را وارد کنید',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(color: Colors.white54, fontSize: 13),
-                        ),
-                        const SizedBox(height: 28),
-
-                        // Glowing 4-Dot Indicator
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: List.generate(4, (index) {
-                            final isFilled = index < _enteredPin.length;
-                            return AnimatedContainer(
-                              duration: const Duration(milliseconds: 160),
-                              margin: const EdgeInsets.symmetric(horizontal: 10),
-                              width: isFilled ? 20 : 16,
-                              height: isFilled ? 20 : 16,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: isFilled
-                                    ? const Color(0xFF00FFA3)
-                                    : Colors.white.withOpacity(0.08),
-                                border: Border.all(
-                                  color: isFilled
-                                      ? const Color(0xFF00FFA3)
-                                      : const Color(0xFF00E5FF).withOpacity(0.45),
-                                  width: 2,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: const Color(0xFF00E5FF).withOpacity(0.38),
+                                  blurRadius: 24,
+                                  spreadRadius: 2,
                                 ),
-                                boxShadow: isFilled
-                                    ? [
-                                        BoxShadow(
-                                          color: const Color(0xFF00FFA3).withOpacity(0.6),
-                                          blurRadius: 12,
-                                        ),
-                                      ]
-                                    : null,
-                              ),
-                            );
-                          }),
-                        ),
-
-                        SizedBox(
-                          height: 36,
-                          child: Center(
-                            child: _errorMessage != null
-                                ? Text(
-                                    _errorMessage!,
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: Color(0xFFFF453A),
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  )
-                                : const SizedBox.shrink(),
+                              ],
+                            ),
+                            child: const Icon(
+                              Icons.lock_open_rounded,
+                              color: Colors.black,
+                              size: 34,
+                            ),
                           ),
-                        ),
+                          const SizedBox(height: 18),
+                          Text(
+                            widget.isFirstTimeSetup
+                                ? 'انتخاب پین ۴ رقمی ورود'
+                                : 'گاوصندوق فرها • FARHA',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 22,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            widget.isFirstTimeSetup
+                                ? 'یک کد ۴ رقمی ساده برای باز کردن سریع گفتگو انتخاب کنید'
+                                : 'پین ۴ رقمی را وارد کنید (یا کلیدهای ۰ تا ۹ کیبورد را بزنید)',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: Colors.white54, fontSize: 12.5),
+                          ),
+                          const SizedBox(height: 26),
 
-                        // Circular Frosted-Glass Numeric Keypad
-                        SizedBox(
-                          width: 264,
-                          child: Column(
-                            children: [
-                              _buildKeyRow(['1', '2', '3']),
-                              const SizedBox(height: 14),
-                              _buildKeyRow(['4', '5', '6']),
-                              const SizedBox(height: 14),
-                              _buildKeyRow(['7', '8', '9']),
-                              const SizedBox(height: 14),
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                                children: [
-                                  const SizedBox(width: 72, height: 72),
-                                  _buildDigitButton('0'),
-                                  SizedBox(
-                                    width: 72,
-                                    height: 72,
-                                    child: IconButton(
-                                      icon: const Icon(
-                                        Icons.backspace_outlined,
-                                        color: Colors.white70,
-                                        size: 24,
-                                      ),
-                                      onPressed: _onBackspace,
+                          // Glowing 4-Dot Indicator with Error Shake
+                          AnimatedBuilder(
+                            animation: _shakeCtrl,
+                            builder: (context, child) {
+                              final dx = math.sin(_shakeCtrl.value * math.pi * 4) *
+                                  12.0 *
+                                  (1.0 - _shakeCtrl.value);
+                              return Transform.translate(
+                                offset: Offset(dx, 0),
+                                child: child,
+                              );
+                            },
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: List.generate(4, (index) {
+                                final isFilled = index < _enteredPin.length;
+                                final hasErr = _errorMessage != null;
+                                final dotColor = hasErr
+                                    ? const Color(0xFFFF453A)
+                                    : const Color(0xFF00FFA3);
+                                return AnimatedContainer(
+                                  duration: const Duration(milliseconds: 160),
+                                  margin: const EdgeInsets.symmetric(horizontal: 10),
+                                  width: isFilled ? 20 : 16,
+                                  height: isFilled ? 20 : 16,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: isFilled
+                                        ? dotColor
+                                        : Colors.white.withOpacity(0.08),
+                                    border: Border.all(
+                                      color: isFilled
+                                          ? dotColor
+                                          : (hasErr
+                                              ? const Color(0xFFFF453A)
+                                                  .withOpacity(0.65)
+                                              : const Color(0xFF00E5FF)
+                                                  .withOpacity(0.45)),
+                                      width: 2,
                                     ),
+                                    boxShadow: isFilled
+                                        ? [
+                                            BoxShadow(
+                                              color: dotColor.withOpacity(0.6),
+                                              blurRadius: 12,
+                                            ),
+                                          ]
+                                        : null,
                                   ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-
-                        if (widget.isFirstTimeSetup) ...[
-                          const SizedBox(height: 22),
-                          SizedBox(
-                            width: 240,
-                            child: ElevatedButton(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF00FFA3),
-                                foregroundColor: Colors.black,
-                                padding: const EdgeInsets.symmetric(vertical: 14),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(16),
-                                ),
-                              ),
-                              onPressed: (_enteredPin.length == 4 && !_isBusy) ? _submit : null,
-                              child: const Text(
-                                'ثبت پین و ورود',
-                                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
-                              ),
+                                );
+                              }),
                             ),
                           ),
+
+                          SizedBox(
+                            height: 36,
+                            child: Center(
+                              child: _errorMessage != null
+                                  ? Text(
+                                      _errorMessage!,
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        color: Color(0xFFFF453A),
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    )
+                                  : const SizedBox.shrink(),
+                            ),
+                          ),
+
+                          // Circular Frosted-Glass Numeric Keypad + Biometric Slot
+                          SizedBox(
+                            width: 264,
+                            child: Column(
+                              children: [
+                                _buildKeyRow(['1', '2', '3']),
+                                const SizedBox(height: 14),
+                                _buildKeyRow(['4', '5', '6']),
+                                const SizedBox(height: 14),
+                                _buildKeyRow(['7', '8', '9']),
+                                const SizedBox(height: 14),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                                  children: [
+                                    SizedBox(
+                                      width: 72,
+                                      height: 72,
+                                      child: (_biometricAvailable &&
+                                              !widget.isFirstTimeSetup)
+                                          ? Material(
+                                              color: Colors.transparent,
+                                              child: InkWell(
+                                                borderRadius:
+                                                    BorderRadius.circular(36),
+                                                onTap: _unlockWithBiometrics,
+                                                child: Container(
+                                                  decoration: BoxDecoration(
+                                                    shape: BoxShape.circle,
+                                                    color: const Color(0xFF00E5FF)
+                                                        .withOpacity(0.12),
+                                                    border: Border.all(
+                                                      color: const Color(0xFF00E5FF)
+                                                          .withOpacity(0.45),
+                                                    ),
+                                                  ),
+                                                  child: const Icon(
+                                                    Icons.fingerprint_rounded,
+                                                    color: Color(0xFF00E5FF),
+                                                    size: 30,
+                                                  ),
+                                                ),
+                                              ),
+                                            )
+                                          : const SizedBox.shrink(),
+                                    ),
+                                    _buildDigitButton('0'),
+                                    SizedBox(
+                                      width: 72,
+                                      height: 72,
+                                      child: IconButton(
+                                        icon: const Icon(
+                                          Icons.backspace_outlined,
+                                          color: Colors.white70,
+                                          size: 24,
+                                        ),
+                                        onPressed: _onBackspace,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+
+                          if (widget.isFirstTimeSetup) ...[
+                            const SizedBox(height: 22),
+                            SizedBox(
+                              width: 240,
+                              child: ElevatedButton(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF00FFA3),
+                                  foregroundColor: Colors.black,
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 14),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                ),
+                                onPressed:
+                                    (_enteredPin.length == 4 && !_isBusy)
+                                        ? _submit
+                                        : null,
+                                child: const Text(
+                                  'ثبت پین و ورود',
+                                  style: TextStyle(
+                                      fontWeight: FontWeight.w800, fontSize: 15),
+                                ),
+                              ),
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

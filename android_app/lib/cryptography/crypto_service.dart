@@ -26,6 +26,13 @@ class CryptoService {
   final Ed25519 _ed25519 = Ed25519();
   final X25519 _x25519 = X25519();
   final Cipher _aead = Chacha20.poly1305Aead();
+  final Hkdf _hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
+
+  // In-memory hot caches to eliminate redundant Base64 decoding & keypair derivations per message
+  final Map<String, SimpleKeyPair> _identityKeyCache = {};
+  final Expando<SimpleKeyPair> _x25519PairCache = Expando<SimpleKeyPair>('x25519Pair');
+  final Map<String, SimplePublicKey> _edPubCache = {};
+  final Map<String, SimplePublicKey> _xPubCache = {};
 
   int _localOutSeq = 0;
   int _lastInSeq = 0;
@@ -59,14 +66,23 @@ class CryptoService {
 
   /// Reconstructs the Ed25519 identity keypair from a Base64-encoded 32-byte private seed
   Future<SimpleKeyPair> reconstructIdentityKeyPair(String privateKeyBase64) async {
+    final cached = _identityKeyCache[privateKeyBase64];
+    if (cached != null) return cached;
     final seedBytes = base64Decode(privateKeyBase64);
-    return await _ed25519.newKeyPairFromSeed(seedBytes);
+    final kp = await _ed25519.newKeyPairFromSeed(seedBytes);
+    if (_identityKeyCache.length >= 8) _identityKeyCache.clear();
+    _identityKeyCache[privateKeyBase64] = kp;
+    return kp;
   }
 
   /// Deterministically derives the paired X25519 key-agreement keypair from the 32-byte identity seed
   Future<SimpleKeyPair> _deriveX25519KeyPair(SimpleKeyPair ed25519KeyPair) async {
+    final cached = _x25519PairCache[ed25519KeyPair];
+    if (cached != null) return cached;
     final seedBytes = await ed25519KeyPair.extractPrivateKeyBytes();
-    return await _x25519.newKeyPairFromSeed(seedBytes);
+    final derived = await _x25519.newKeyPairFromSeed(seedBytes);
+    _x25519PairCache[ed25519KeyPair] = derived;
+    return derived;
   }
 
   /// Exports 32-byte private identity seed to Base64
@@ -85,20 +101,33 @@ class CryptoService {
   }
 
   SimplePublicKey _extractEd25519PublicKey(String publicKeyBase64) {
+    final cached = _edPubCache[publicKeyBase64];
+    if (cached != null) return cached;
     final bytes = base64Decode(publicKeyBase64);
     if (bytes.length >= 32) {
-      return SimplePublicKey(bytes.sublist(0, 32), type: KeyPairType.ed25519);
+      final key = SimplePublicKey(bytes.sublist(0, 32), type: KeyPairType.ed25519);
+      if (_edPubCache.length >= 32) _edPubCache.clear();
+      _edPubCache[publicKeyBase64] = key;
+      return key;
     }
     throw Exception('Invalid Ed25519 public key length: ${bytes.length}');
   }
 
   SimplePublicKey _extractX25519PublicKey(String publicKeyBase64) {
+    final cached = _xPubCache[publicKeyBase64];
+    if (cached != null) return cached;
     final bytes = base64Decode(publicKeyBase64);
     if (bytes.length >= 64) {
-      return SimplePublicKey(bytes.sublist(32, 64), type: KeyPairType.x25519);
+      final key = SimplePublicKey(bytes.sublist(32, 64), type: KeyPairType.x25519);
+      if (_xPubCache.length >= 32) _xPubCache.clear();
+      _xPubCache[publicKeyBase64] = key;
+      return key;
     }
     if (bytes.length == 32) {
-      return SimplePublicKey(bytes, type: KeyPairType.x25519);
+      final key = SimplePublicKey(bytes, type: KeyPairType.x25519);
+      if (_xPubCache.length >= 32) _xPubCache.clear();
+      _xPubCache[publicKeyBase64] = key;
+      return key;
     }
     throw Exception('Invalid X25519 public key length: ${bytes.length}');
   }
@@ -294,8 +323,7 @@ class CryptoService {
     );
 
     // 4. HKDF derivation of 256-bit symmetric encryption key bound to sessionEpoch
-    final hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
-    final derivedSecret = await hkdf.deriveKey(
+    final derivedSecret = await _hkdf.deriveKey(
       secretKey: sharedSecret,
       nonce: utf8.encode(sessionEpoch),
       info: utf8.encode(hkdfInfo),
@@ -360,8 +388,7 @@ class CryptoService {
     );
 
     // 3. HKDF derivation bound to sessionEpoch
-    final hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
-    final derivedSecret = await hkdf.deriveKey(
+    final derivedSecret = await _hkdf.deriveKey(
       secretKey: sharedSecret,
       nonce: utf8.encode(sessionEpoch),
       info: utf8.encode(hkdfInfo),

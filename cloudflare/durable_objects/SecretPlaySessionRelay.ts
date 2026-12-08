@@ -1633,14 +1633,14 @@ export class SecretPlaySessionRelay extends DurableObject<Env> {
       const existing = [...cur] as unknown as AdminDeviceRow[];
 
       const latestUpdate = {
-        latestVersion: cfg.latest_version || '2.1.1',
-        latestBuild: cfg.latest_build || 10,
+        latestVersion: cfg.latest_version || '2.4.0',
+        latestBuild: cfg.latest_build || 13,
         downloadUrl:
           cfg.download_url ||
-          'https://github.com/saayedh/SecretPlay/releases/download/v1.0.0/app-arm64-v8a-release.apk',
+          'https://github.com/saayedh/SecretPlay/releases/latest/download/app-arm64-v8a-release.apk',
         releaseNotes:
           cfg.release_notes ||
-          'نسخه ۲.۱ SecretPlay (Ghost Touch Complete): لایه‌های طراحی و ۲۸ شکل وکتور، رنگ متن و تزئینات کارت، افکت ۸سبکی واقعی روی صفحه قفل، واکنش‌های متمایز و افکت صوتی!',
+          'نسخه ۲.۴ فرها (FARHA): استودیو پیشرفته اعلام حضور امنیتی روی صفحه، پرده لمسی ضددید غریبه، ۸۰ استیکر وکتور متحرک و قفل آنی خروج!',
       };
 
       if (existing.length === 0) {
@@ -1993,7 +1993,7 @@ export class SecretPlaySessionRelay extends DurableObject<Env> {
             'https://github.com/saayedh/SecretPlay/releases/download/v1.0.0/app-arm64-v8a-release.apk';
           const nextNotes =
             cmd.releaseNotes ||
-            'نسخه جدید SecretPlay آماده دانلود و نصب است!';
+            'نسخه جدید فرها (FARHA) آماده دانلود و نصب است!';
           this.ctx.storage.sql.exec(
             `UPDATE admin_config
              SET latest_version = COALESCE(NULLIF(?, ''), latest_version),

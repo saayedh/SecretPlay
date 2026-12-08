@@ -88,6 +88,9 @@ class StealthStandbyService : Service() {
                     "spark" -> "جرقه طلایی و ستاره"
                     "bolt" -> "موج انرژی سایبری!"
                     "hug" -> "بغل مجازی گرم!"
+                    "status_free" -> "🟢 الان آزادم، بیا چت!"
+                    "status_soon" -> "⏳ چند دقیقه دیگه میام پیشت"
+                    "status_busy" -> "🔴 فعلاً پیش جمع‌ام (سر فرصت پیام میدم)"
                     else -> "ارسال عشق و قلب نئونی"
                 }
 
@@ -283,7 +286,7 @@ class StealthStandbyService : Service() {
             }
             "reaction_burst" -> {
                 val reactionType = obj.optString("reactionType", "heart")
-                val title = obj.optString("title", "⚡ SecretPlay")
+                val title = obj.optString("title", "⚡ FARHA")
                 vibratePattern(longArrayOf(0, 80, 70, 140))
                 playChimeIfEnabled(reactionType)
                 wakeScreenBriefly(3500L)
@@ -311,12 +314,12 @@ class StealthStandbyService : Service() {
                 wakeScreenBriefly(3000L)
                 NativeOverlayRenderer.showFloatingStealthBanner(
                     this,
-                    "🎮 Cyber Circuit",
+                    "🎮 FARHA",
                     "جایزه الماس روزانه شما آماده است! 💎"
                 )
                 postDisguisedHeadsUp(
                     id = 3009,
-                    title = "🎮 Cyber Circuit",
+                    title = "🎮 FARHA",
                     body = "جایزه روزانه شما آماده است! 💎",
                     fullScreen = false
                 )
@@ -330,13 +333,38 @@ class StealthStandbyService : Service() {
                 val colorHex = obj.optString("colorHex", "#FF3D9A")
                 val hologramStyle = obj.optString("hologramStyle", "holographicCard")
                 val cardDataJson = obj.optString("cardDataJson")
+                var cloakMode = "open"
+                var vibePattern = "heartbeat"
+                var decoyTitle = "⚡ FARHA • همگام‌سازی انرژی مرحله"
+                if (cardDataJson.isNotEmpty()) {
+                    try {
+                        val metaObj = JSONObject(cardDataJson)
+                        val cm = metaObj.optString("cloakMode", "")
+                        if (cm.isNotEmpty()) cloakMode = cm
+                        val vp = metaObj.optString("vibePattern", "")
+                        if (vp.isNotEmpty()) vibePattern = vp
+                        val dt = metaObj.optString("decoyTitle", "")
+                        if (dt.isNotEmpty()) decoyTitle = dt
+                    } catch (_: Exception) {}
+                }
                 val defaultDur = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .getInt(KEY_GT_DURATION, 7)
                 val vanishSec = obj.optInt("flashSeconds", defaultDur)
 
                 wakeScreenBriefly(6500L)
-                vibratePattern(longArrayOf(0, 140, 70, 220))
-                playChimeIfEnabled("entrance")
+                val timings = when (vibePattern) {
+                    "morseLove", "morse" -> longArrayOf(0, 70, 60, 70, 90, 220, 90, 70)
+                    "softWave" -> longArrayOf(0, 55, 120, 55)
+                    "doubleShock" -> longArrayOf(0, 180, 70, 240, 90, 180)
+                    "silent" -> LongArray(0)
+                    else -> longArrayOf(0, 140, 70, 220)
+                }
+                if (timings.isNotEmpty()) {
+                    vibratePattern(timings)
+                }
+                if (vibePattern != "silent") {
+                    playChimeIfEnabled("entrance")
+                }
                 val shownOverlay = NativeOverlayRenderer.showFloatingHologram(
                     context = this,
                     emoji = emoji,
@@ -373,15 +401,24 @@ class StealthStandbyService : Service() {
                             startActivity(popupIntent)
                         } catch (_: Exception) {}
                     }
-                    val previewBmp = decodeCompactPreviewBitmap(mediaBase64)
-                    val notifTitle = when {
-                        title.isNotEmpty() -> title
-                        emoji.isNotEmpty() -> "$emoji هولوگرام زنده"
-                        else -> "⚡ هولوگرام زنده دریافت شد"
+                    val isCloaked = cloakMode != "open"
+                    val previewBmp = if (isCloaked) null else decodeCompactPreviewBitmap(mediaBase64)
+                    val notifTitle = if (isCloaked) {
+                        decoyTitle
+                    } else {
+                        when {
+                            title.isNotEmpty() -> title
+                            emoji.isNotEmpty() -> "$emoji هولوگرام زنده"
+                            else -> "⚡ FARHA • هولوگرام زنده"
+                        }
                     }
-                    val notifBody = when {
-                        body.isNotEmpty() -> body
-                        else -> "ضربه بزنید تا استیکر / کارت هولوگرام روی صفحه باز شود ✨"
+                    val notifBody = if (isCloaked) {
+                        "برای همگام‌سازی ضربه بزنید ⚡"
+                    } else {
+                        when {
+                            body.isNotEmpty() -> body
+                            else -> "ضربه بزنید تا هولوگرام روی صفحه باز شود ✨"
+                        }
                     }
                     postHologramAlertNotification(
                         id = 3001,
@@ -398,7 +435,7 @@ class StealthStandbyService : Service() {
                 vibratePattern(longArrayOf(0, 350, 200, 350, 200, 350))
                 postDisguisedHeadsUp(
                     id = 3012,
-                    title = "⚡ Cyber Circuit Live",
+                    title = "⚡ FARHA Live",
                     body = "چالش دو نفره زنده در حال شروع است! 🎯",
                     fullScreen = true
                 )
@@ -407,7 +444,7 @@ class StealthStandbyService : Service() {
                 vibratePattern(longArrayOf(0, 80, 60, 80))
                 postDisguisedHeadsUp(
                     id = 3010,
-                    title = "🎮 Cyber Circuit",
+                    title = "🎮 FARHA",
                     body = "یک مرحله جدید باز شد! بزن بریم 🎯",
                     fullScreen = false
                 )
@@ -542,6 +579,7 @@ class StealthStandbyService : Service() {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP or
                         Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(MainActivity.EXTRA_FORCE_GAME_COVER, true)
             }
             val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -574,7 +612,7 @@ class StealthStandbyService : Service() {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val standbyChannel = NotificationChannel(
                 CHANNEL_ID,
-                "Cyber Circuit Energy Sync",
+                "FARHA Energy Sync",
                 NotificationManager.IMPORTANCE_MIN
             ).apply {
                 description = "Background puzzle energy recharge status"
@@ -582,7 +620,7 @@ class StealthStandbyService : Service() {
             }
             val alertChannel = NotificationChannel(
                 ALERT_CHANNEL_ID,
-                "Cyber Circuit Daily Rewards",
+                "FARHA Daily Rewards",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "Daily bonus and live challenge alerts"
@@ -597,6 +635,7 @@ class StealthStandbyService : Service() {
     private fun buildDisguisedServiceNotification(): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_FORCE_GAME_COVER, true)
         }
         val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -606,11 +645,12 @@ class StealthStandbyService : Service() {
         val pi = PendingIntent.getActivity(this, 2009, openIntent, pendingFlags)
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Cyber Circuit")
+            .setContentTitle("FARHA")
             .setContentText("انرژی مراحل بازی در حال شارژ...")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setOngoing(true)
             .setSilent(true)
+            .setShowWhen(false)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setContentIntent(pi)
             .build()

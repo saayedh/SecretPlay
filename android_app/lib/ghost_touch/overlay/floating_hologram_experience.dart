@@ -61,6 +61,9 @@ class _FloatingHologramExperienceState extends State<FloatingHologramExperience>
   Timer? _vanishTimer;
   late int _remainingSec;
   bool _timerPaused = false;
+  bool _isVeilUnlocked = true;
+  PresenceSignalMeta? _presenceMeta;
+  late GhostCloakMode _effectiveCloak;
   Uint8List? _decodedMedia;
   Offset _lastTapFrac = const Offset(0.5, 0.5);
   Color _burstColor = GhostPalette.neonPink;
@@ -76,6 +79,10 @@ class _FloatingHologramExperienceState extends State<FloatingHologramExperience>
   @override
   void initState() {
     super.initState();
+    _presenceMeta = PresenceSignalMeta.fromJsonString(widget.message.cardDataJson);
+    _effectiveCloak = _presenceMeta?.cloakMode ??
+        GhostCloakModeExt.parse(widget.message.cloakMode);
+    _isVeilUnlocked = _effectiveCloak == GhostCloakMode.open;
     _remainingSec = (widget.cardData?.durationSec ?? widget.autoVanishSeconds)
         .clamp(3, 30);
     _decodeMediaOnce();
@@ -171,7 +178,23 @@ class _FloatingHologramExperienceState extends State<FloatingHologramExperience>
     _burstCtrl.forward(from: 0);
   }
 
+  void _unlockPrivacyVeil(Color accent) {
+    if (_isVeilUnlocked) return;
+    HapticFeedback.mediumImpact();
+    setState(() {
+      _isVeilUnlocked = true;
+      _timerPaused = true;
+      _burstColor = accent;
+    });
+    _shockwaveCtrl.forward(from: 0);
+    _burstCtrl.forward(from: 0);
+  }
+
   void _triggerMegaHeartbeat() {
+    if (!_isVeilUnlocked) {
+      _unlockPrivacyVeil(GhostPalette.electricCyan);
+      return;
+    }
     final prefs = GhostTouchPreferencesService.instance.current;
     if (prefs.vibrateEnabled) {
       HapticFeedback.heavyImpact();
@@ -344,11 +367,15 @@ class _FloatingHologramExperienceState extends State<FloatingHologramExperience>
                                           ),
                                         );
                                       },
+                                      onLongPress: () =>
+                                          _unlockPrivacyVeil(accent),
                                       onDoubleTap: _triggerMegaHeartbeat,
                                       child: _buildBody(isFa, accent, prefs),
                                     ),
-                                    const SizedBox(height: 12),
-                                    _buildInteractiveFooter(isFa, accent),
+                                    if (_isVeilUnlocked) ...[
+                                      const SizedBox(height: 12),
+                                      _buildInteractiveFooter(isFa, accent),
+                                    ],
                                   ],
                                 ),
                               ),
@@ -380,10 +407,16 @@ class _FloatingHologramExperienceState extends State<FloatingHologramExperience>
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(style.icon, size: 14, color: accent),
+              Icon(
+                _isVeilUnlocked ? style.icon : Icons.shield_moon_rounded,
+                size: 14,
+                color: accent,
+              ),
               const SizedBox(width: 6),
               Text(
-                style.label(isFa),
+                _isVeilUnlocked
+                    ? style.label(isFa)
+                    : (isFa ? 'FARHA • سینک انرژی' : 'FARHA • Energy Sync'),
                 style: const TextStyle(
                   color: Colors.white,
                   fontSize: 12,
@@ -445,6 +478,64 @@ class _FloatingHologramExperienceState extends State<FloatingHologramExperience>
 
   Widget _buildBody(
       bool isFa, Color accent, GhostTouchPreferences prefs) {
+    if (!_isVeilUnlocked) {
+      final decoyHeader = _presenceMeta?.decoyTitle ??
+          widget.message.decoyTitle ??
+          (isFa
+              ? '⚡ FARHA • همگام‌سازی انرژی مرحله'
+              : '⚡ FARHA • Stage Energy Sync');
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 22),
+        decoration: BoxDecoration(
+          color: const Color(0xFF0B0F1F).withOpacity(0.92),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: accent.withOpacity(0.45)),
+        ),
+        child: Column(
+          children: [
+            Container(
+              width: 62,
+              height: 62,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: accent.withOpacity(0.14),
+                border: Border.all(color: accent.withOpacity(0.6)),
+              ),
+              child: Icon(
+                _effectiveCloak == GhostCloakMode.decoy
+                    ? Icons.bolt_rounded
+                    : Icons.fingerprint_rounded,
+                color: accent,
+                size: 34,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              decoyHeader,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 14.5,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              isFa
+                  ? 'نگه‌داشتن انگشت یا دابل‌تپ برای رمزگشایی 🔐'
+                  : 'Long-press or double-tap to reveal 🔐',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Colors.white54,
+                fontSize: 11,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     if (widget.cardData != null) {
       return HolographicCardRenderer(
         data: widget.cardData!,
@@ -457,6 +548,10 @@ class _FloatingHologramExperienceState extends State<FloatingHologramExperience>
 
     if (widget.message.contentType == ChatContentType.sticker) {
       final def = GhostStickerCatalog.findById(widget.message.stickerId);
+      final rawCaption = widget.message.text.trim();
+      final hasCustomCaption = rawCaption.isNotEmpty &&
+          rawCaption != def.titleFa &&
+          rawCaption != def.titleEn;
       return Column(
         children: [
           AnimatedBuilder(
@@ -481,12 +576,34 @@ class _FloatingHologramExperienceState extends State<FloatingHologramExperience>
           const SizedBox(height: 8),
           Text(
             isFa ? def.titleFa : def.titleEn,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 16,
+            style: TextStyle(
+              color: hasCustomCaption ? accent : Colors.white,
+              fontSize: hasCustomCaption ? 13 : 16,
               fontWeight: FontWeight.w800,
             ),
           ),
+          if (hasCustomCaption) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: Colors.white.withOpacity(0.06),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: accent.withOpacity(0.4)),
+              ),
+              child: Text(
+                rawCaption,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w700,
+                  height: 1.4,
+                ),
+              ),
+            ),
+          ],
         ],
       );
     }
@@ -606,6 +723,33 @@ class _FloatingHologramExperienceState extends State<FloatingHologramExperience>
           ],
         ),
 
+        // 1-Tap Presence Status Reply Row
+        if (widget.onQuickReaction != null) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            alignment: WrapAlignment.center,
+            children: [
+              _statusReplyChip(
+                'status_free',
+                isFa ? '🟢 آزادم بیا' : '🟢 Free Now',
+                GhostPalette.neonGreen,
+              ),
+              _statusReplyChip(
+                'status_soon',
+                isFa ? '⏳ چند دقیقه' : '⏳ 5 Min',
+                GhostPalette.amberGold,
+              ),
+              _statusReplyChip(
+                'status_busy',
+                isFa ? '🔴 پیش جمع‌ام' : '🔴 Busy Now',
+                const Color(0xFFFF6B6B),
+              ),
+            ],
+          ),
+        ],
+
         if (widget.onQuickStickerReply != null) ...[
           const SizedBox(height: 8),
           SizedBox(
@@ -647,6 +791,32 @@ class _FloatingHologramExperienceState extends State<FloatingHologramExperience>
           ),
         ],
       ],
+    );
+  }
+
+  Widget _statusReplyChip(String key, String text, Color color) {
+    return InkWell(
+      onTap: () {
+        _triggerTapBurst(color);
+        widget.onQuickReaction?.call(key);
+      },
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+          color: color.withOpacity(0.16),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: color.withOpacity(0.65)),
+        ),
+        child: Text(
+          text,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
     );
   }
 

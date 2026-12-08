@@ -22,6 +22,7 @@ import '../../ghost_touch/cards/holographic_card_renderer.dart';
 import '../../ghost_touch/drawing/ultimate_drawing_studio.dart';
 import '../../ghost_touch/ghost_touch_theme.dart';
 import '../../ghost_touch/models/hologram_models.dart';
+import '../../ghost_touch/presence/presence_beacon_studio.dart';
 import '../../ghost_touch/stickers/ghost_sticker_catalog.dart';
 import '../../ghost_touch/stickers/ghost_sticker_painter.dart';
 import '../../ghost_touch/stickers/ghost_sticker_studio.dart';
@@ -48,6 +49,7 @@ final chatSessionProvider =
     cryptoService: ref.watch(cryptoServiceProvider),
     wsClient: ref.watch(wsClientProvider),
     autoLockService: ref.watch(autoLockProvider),
+    keystore: ref.watch(keystoreProvider),
   );
 });
 
@@ -65,7 +67,11 @@ class PrivateChatScreen extends ConsumerStatefulWidget {
 
 class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
   final TextEditingController _textController = TextEditingController();
+  final FocusNode _inputFocusNode = FocusNode(debugLabel: 'chat_main_input');
   final ScrollController _scrollController = ScrollController();
+  final ValueNotifier<bool> _hasTextNotifier = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _peerTypingNotifier = ValueNotifier<bool>(false);
+  final ValueNotifier<int> _liveRttNotifier = ValueNotifier<int>(0);
   ConnectionStatus _connectionStatus = ConnectionStatus.disconnected;
   String _activeToken = '';
   String? _myDeviceId;
@@ -79,7 +85,6 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
   Timer? _uiCountdownTick;
   final Set<String> _playingVoiceIds = {};
   final Map<String, Uint8List> _decodedMediaCache = {};
-  bool _isPeerTyping = false;
   Timer? _peerTypingResetTimer;
   Timer? _myTypingThrottleTimer;
   bool _sentTypingStart = false;
@@ -89,6 +94,9 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
   StreamSubscription? _peerIdSub;
   StreamSubscription? _flashSub;
   StreamSubscription? _updateSub;
+  StreamSubscription<int>? _rttSub;
+  bool _showJumpToBottom = false;
+  EphemeralChatMessage? _replyingToMessage;
   bool _isShowingIncomingCall = false;
   bool _showHeartbeatWave = false;
   GhostReactionMeta _activeReactionMeta = GhostReactionMeta.megaHeart;
@@ -99,6 +107,22 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
     super.initState();
     PrivateChatScreen.isChatScreenActive = true;
     _connectionStatus = ref.read(wsClientProvider).status;
+    _liveRttNotifier.value = ref.read(wsClientProvider).lastRttMs;
+    _textController.addListener(_syncHasTextState);
+    _rttSub = ref.read(wsClientProvider).onRttChange.listen((ms) {
+      if (mounted && _liveRttNotifier.value != ms) {
+        _liveRttNotifier.value = ms;
+      }
+    });
+    _scrollController.addListener(() {
+      if (!_scrollController.hasClients) return;
+      final distFromBottom = _scrollController.position.maxScrollExtent -
+          _scrollController.position.pixels;
+      final shouldShow = distFromBottom > 220;
+      if (shouldShow != _showJumpToBottom && mounted) {
+        setState(() => _showJumpToBottom = shouldShow);
+      }
+    });
     AutoLockService().addLockListener(_onAutoLock);
     AutoLockService().setStandbyServiceEnabled(true);
     GhostTouchPreferencesService.instance.load();
@@ -124,10 +148,23 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
     _peerIdSub?.cancel();
     _flashSub?.cancel();
     _updateSub?.cancel();
+    _rttSub?.cancel();
+    _textController.removeListener(_syncHasTextState);
     _textController.clear();
     _textController.dispose();
+    _inputFocusNode.dispose();
+    _hasTextNotifier.dispose();
+    _peerTypingNotifier.dispose();
+    _liveRttNotifier.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _syncHasTextState() {
+    final nonEmpty = _textController.text.trim().isNotEmpty;
+    if (_hasTextNotifier.value != nonEmpty) {
+      _hasTextNotifier.value = nonEmpty;
+    }
   }
 
   void _onAutoLock(String reason) {
@@ -140,27 +177,50 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
     }
   }
 
-  Future<void> _setupConnection() async {
-    if (!kIsWeb) {
-      try {
-        final granted = await Permission.notification.isGranted;
-        if (!granted) {
-          AutoLockService().setTransientOverlayActive(true);
-          try {
-            await Permission.notification.request();
-          } finally {
-            AutoLockService().setTransientOverlayActive(false);
-          }
+  Future<void> _ensureNotificationPermissionNonBlocking() async {
+    if (kIsWeb) return;
+    try {
+      final granted = await Permission.notification.isGranted;
+      if (!granted) {
+        AutoLockService().setTransientOverlayActive(true);
+        try {
+          await Permission.notification.request();
+        } finally {
+          AutoLockService().setTransientOverlayActive(false);
         }
-      } catch (_) {}
-    }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _setupConnection() async {
+    unawaited(_ensureNotificationPermissionNonBlocking());
     final keystore = ref.read(keystoreProvider);
     final wsClient = ref.read(wsClientProvider);
     final crypto = ref.read(cryptoServiceProvider);
+    final sessionNotifier = ref.read(chatSessionProvider.notifier);
 
-    final deviceId = await keystore.getOrCreateDeviceId();
-    var myPriv = await keystore.getIdentityPrivateKey();
-    var myPub = await keystore.getIdentityPublicKey();
+    // Subscribe to live WebSocket & flash streams immediately (frame 0) before any async I/O
+    _bindLiveStreams(wsClient, sessionNotifier, keystore);
+
+    // Parallelize all keystore reads into a single round-trip for instant chat open!
+    final initialReads = await Future.wait<String?>([
+      keystore.getOrCreateDeviceId(),
+      keystore.getIdentityPrivateKey(),
+      keystore.getIdentityPublicKey(),
+      keystore.getMySecretNumber(),
+      keystore.getPairToken(),
+      keystore.getPeerDeviceId(),
+      keystore.getPeerPublicKey(),
+    ]);
+    if (!mounted) return;
+
+    final deviceId = initialReads[0]!;
+    var myPriv = initialReads[1];
+    var myPub = initialReads[2];
+    var myNumber = initialReads[3];
+    final storedToken = initialReads[4];
+    final storedPeerId = initialReads[5];
+    final storedPeerPub = initialReads[6];
 
     if (myPriv == null || myPub == null) {
       final generated = await crypto.generateIdentityKeyPair();
@@ -176,10 +236,9 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
     _myDeviceId = deviceId;
     _myKeyPair = keyPair;
 
-    var myNumber = await keystore.getMySecretNumber();
     if (myNumber == null || myNumber.isEmpty) {
       myNumber = SecretContact.deriveMySecretNumber('$deviceId:$myPub');
-      await keystore.saveMySecretNumber(myNumber);
+      unawaited(keystore.saveMySecretNumber(myNumber));
     }
     unawaited(RelayDirectoryService.registerIdentity(
       deviceId: deviceId,
@@ -187,22 +246,19 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
       publicKeyBase64: myPub,
     ));
 
-    final savedToken =
-        widget.activeContact?.roomToken ?? (await keystore.getPairToken()) ?? '';
+    final savedToken = widget.activeContact?.roomToken ?? storedToken ?? '';
     if (savedToken.isNotEmpty) {
-      await keystore.savePairToken(savedToken);
+      unawaited(keystore.savePairToken(savedToken));
       ref.read(networkConfigProvider.notifier).setPairToken(savedToken);
     }
-    if (mounted) {
+    if (mounted && _activeToken != savedToken) {
       setState(() => _activeToken = savedToken);
     }
 
-    String? peerId = widget.activeContact != null
-        ? widget.activeContact!.peerDeviceId
-        : await keystore.getPeerDeviceId();
-    String? peerPub = widget.activeContact != null
-        ? widget.activeContact!.peerPublicKey
-        : await keystore.getPeerPublicKey();
+    String? peerId =
+        widget.activeContact != null ? widget.activeContact!.peerDeviceId : storedPeerId;
+    String? peerPub =
+        widget.activeContact != null ? widget.activeContact!.peerPublicKey : storedPeerPub;
 
     if ((peerPub == null || peerPub.isEmpty) &&
         wsClient.lastPeerDeviceId != null &&
@@ -223,7 +279,6 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
     _peerDeviceId = peerId;
     _peerPublicKey = peerPub;
 
-    final sessionNotifier = ref.read(chatSessionProvider.notifier);
     await sessionNotifier.switchRoom(savedToken);
     if (peerId != null && peerPub != null && peerPub.isNotEmpty) {
       sessionNotifier.initializeSession(
@@ -234,6 +289,28 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
       );
     }
 
+    final netConfig = ref.read(networkConfigProvider);
+    await wsClient.connect(
+      config: netConfig,
+      deviceId: deviceId,
+      pairToken: savedToken,
+      publicKey: myPub,
+      signChallenge: (nonce, ts) async {
+        return await crypto.signAuthChallenge(
+          identityKeyPair: keyPair,
+          deviceId: deviceId,
+          nonce: nonce,
+          timestamp: ts,
+        );
+      },
+    );
+  }
+
+  void _bindLiveStreams(
+    SecretPlayWebSocketClient wsClient,
+    ChatSessionNotifier sessionNotifier,
+    KeystoreService keystore,
+  ) {
     _updateSub?.cancel();
     _updateSub = wsClient.onAppUpdate.listen((updatePayload) {
       if (mounted) {
@@ -318,17 +395,19 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
 
       if (signalType == 'typing_start') {
         _peerTypingResetTimer?.cancel();
-        if (!_isPeerTyping) {
-          setState(() => _isPeerTyping = true);
+        if (!_peerTypingNotifier.value) {
+          _peerTypingNotifier.value = true;
         }
         _peerTypingResetTimer = Timer(const Duration(seconds: 4), () {
-          if (mounted) setState(() => _isPeerTyping = false);
+          if (mounted && _peerTypingNotifier.value) {
+            _peerTypingNotifier.value = false;
+          }
         });
         return;
       } else if (signalType == 'typing_stop') {
         _peerTypingResetTimer?.cancel();
-        if (_isPeerTyping) {
-          setState(() => _isPeerTyping = false);
+        if (_peerTypingNotifier.value) {
+          _peerTypingNotifier.value = false;
         }
         return;
       } else if (signalType == 'stealth_ping') {
@@ -421,22 +500,6 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
         });
       }
     });
-
-    final netConfig = ref.read(networkConfigProvider);
-    await wsClient.connect(
-      config: netConfig,
-      deviceId: deviceId,
-      pairToken: savedToken,
-      publicKey: myPub,
-      signChallenge: (nonce, ts) async {
-        return await crypto.signAuthChallenge(
-          identityKeyPair: keyPair,
-          deviceId: deviceId,
-          nonce: nonce,
-          timestamp: ts,
-        );
-      },
-    );
   }
 
   void _scrollToBottom() {
@@ -452,7 +515,8 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
   }
 
   void _onTextChanged(String val) {
-    setState(() {}); // Updates Send/Mic icon toggle
+    // Zero setState here! _hasTextNotifier updates ONLY the Send/Mic icon when emptiness flips,
+    // keeping keystroke latency at 120fps without rebuilding the chat screen or losing focus.
     final wsClient = ref.read(wsClientProvider);
     if (_myDeviceId == null) return;
     final trimmed = val.trim();
@@ -542,6 +606,10 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
     String? hologramStyle,
     String? cardDataJson,
     int? displayDurationSec,
+    String? cloakMode,
+    String? vibePattern,
+    String? decoyTitle,
+    bool isPresenceCheck = false,
   }) async {
     final notifier = ref.read(chatSessionProvider.notifier);
     var sent = await notifier.sendMessage(
@@ -557,6 +625,9 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
           hologramStyle: hologramStyle,
           cardDataJson: cardDataJson,
           displayDurationSec: displayDurationSec,
+          cloakMode: cloakMode,
+          vibePattern: vibePattern,
+          decoyTitle: decoyTitle,
         );
     if (!sent &&
         notifier.lastSendError == SendError.noPeerKey &&
@@ -588,6 +659,9 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
               hologramStyle: hologramStyle,
               cardDataJson: cardDataJson,
               displayDurationSec: displayDurationSec,
+              cloakMode: cloakMode,
+              vibePattern: vibePattern,
+              decoyTitle: decoyTitle,
             );
       }
     }
@@ -622,9 +696,21 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
             : (st != null
                 ? '#${(st.neonColor.value & 0xFFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase()}'
                 : '#FF3D9A');
-        final title = contentType == ChatContentType.flashCard
-            ? '⚡ کارت هولوگرافیک فوری'
-            : (st != null ? st.titleFa : '⚡ پیام هولوگرافیک فوری');
+        final isCloaked = cloakMode != null && cloakMode != 'open';
+        final effectiveCardJson = cardDataJson ??
+            ((isCloaked || vibePattern != null || decoyTitle != null || isPresenceCheck)
+                ? PresenceSignalMeta(
+                    cloakMode: GhostCloakModeExt.parse(cloakMode),
+                    vibePattern: GhostVibePatternExt.parse(vibePattern),
+                    decoyTitle: decoyTitle ?? '⚡ FARHA • همگام‌سازی انرژی مرحله',
+                    isPresenceCheck: isPresenceCheck,
+                  ).toJsonString()
+                : null);
+        final title = isCloaked
+            ? (decoyTitle ?? '⚡ FARHA • همگام‌سازی انرژی مرحله')
+            : (contentType == ChatContentType.flashCard
+                ? '⚡ کارت هولوگرافیک فوری'
+                : (st != null ? st.titleFa : '⚡ پیام هولوگرافیک فوری'));
 
         String? inboxMediaBase64;
         if (contentType == ChatContentType.drawing ||
@@ -652,7 +738,7 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
           flashSeconds: displayDurationSec ?? prefs.displayDurationSec,
           roomToken: _activeToken,
           hologramStyle: hologramStyle ?? prefs.defaultStyle.name,
-          cardDataJson: cardDataJson,
+          cardDataJson: effectiveCardJson,
           stickerId: stickerId,
         ));
       }
@@ -720,15 +806,29 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
         'timestamp': DateTime.now().millisecondsSinceEpoch,
       });
     }
+    final hadFocus = _inputFocusNode.hasFocus;
     _textController.clear();
     final flash = _sendNextTextAsFlash;
-    if (_sendNextTextAsFlash) {
-      setState(() => _sendNextTextAsFlash = false);
-    } else {
-      setState(() {});
+    final replyTarget = _replyingToMessage;
+    if (flash || replyTarget != null) {
+      setState(() {
+        _sendNextTextAsFlash = false;
+        _replyingToMessage = null;
+      });
+    }
+    if (hadFocus && mounted) {
+      _inputFocusNode.requestFocus();
+    }
+    String outgoingText = text;
+    if (replyTarget != null) {
+      final rawRef = replyTarget.text.replaceAll('\n', ' ').trim();
+      final snippet = rawRef.isEmpty
+          ? 'Media'
+          : (rawRef.length > 42 ? '${rawRef.substring(0, 42)}…' : rawRef);
+      outgoingText = '╭ ↩️ $snippet\n$text';
     }
     await _sendWithAutoLookup(
-      text: text,
+      text: outgoingText,
       contentType: ChatContentType.text,
       isFlashScreen: flash,
       burnAfterSeconds: _burnTimerSeconds,
@@ -1019,26 +1119,70 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
       initialFlashOnScreen: true,
     );
     if (res == null) return;
+    await _sendCyberStickerSelection(res, isFa);
+  }
+
+  Future<void> _openPresenceBeaconStudio() async {
+    setState(() => _showAttachDock = false);
+    final isFa = ref.read(appLocaleProvider) == AppLang.fa;
+    final res = await PresenceBeaconStudio.show(
+      context,
+      isFa: isFa,
+    );
+    if (res == null) return;
+    await _sendCyberStickerSelection(res, isFa);
+  }
+
+  Future<void> _sendCyberStickerSelection(
+    CyberStickerSelection res,
+    bool isFa,
+  ) async {
+    final isCloaked = res.cloakMode != GhostCloakMode.open;
+    final metaJson = (isCloaked ||
+            res.isPresenceCheck ||
+            res.vibePattern != GhostVibePattern.heartbeat)
+        ? PresenceSignalMeta(
+            cloakMode: res.cloakMode,
+            vibePattern: res.vibePattern,
+            decoyTitle: res.decoyTitle,
+            isPresenceCheck: res.isPresenceCheck,
+          ).toJsonString()
+        : null;
     if (res.signaturePngBase64 != null && res.signaturePngBase64!.isNotEmpty) {
       await _sendWithAutoLookup(
-        text: res.signatureName ?? (isFa ? 'استیکر امضای من' : 'Signature Sticker'),
+        text: res.customCaption.trim().isNotEmpty
+            ? res.customCaption.trim()
+            : (res.signatureName ?? (isFa ? 'استیکر امضای من' : 'Signature Sticker')),
         contentType: ChatContentType.drawing,
         mediaBase64: res.signaturePngBase64,
         isFlashScreen: res.flashOnScreen,
         burnAfterSeconds: _burnTimerSeconds,
         hologramStyle: res.hologramStyle.name,
+        cardDataJson: metaJson,
         displayDurationSec: res.durationSec,
+        cloakMode: res.cloakMode.name,
+        vibePattern: res.vibePattern.name,
+        decoyTitle: res.decoyTitle,
+        isPresenceCheck: res.isPresenceCheck,
       );
       return;
     }
+    final captionText = res.customCaption.trim().isNotEmpty
+        ? res.customCaption.trim()
+        : (isFa ? res.sticker.titleFa : res.sticker.titleEn);
     await _sendWithAutoLookup(
-      text: isFa ? res.sticker.titleFa : res.sticker.titleEn,
+      text: captionText,
       contentType: ChatContentType.sticker,
       stickerId: res.sticker.id,
       isFlashScreen: res.flashOnScreen,
       burnAfterSeconds: _burnTimerSeconds,
       hologramStyle: res.hologramStyle.name,
+      cardDataJson: metaJson,
       displayDurationSec: res.durationSec,
+      cloakMode: res.cloakMode.name,
+      vibePattern: res.vibePattern.name,
+      decoyTitle: res.decoyTitle,
+      isPresenceCheck: res.isPresenceCheck,
     );
   }
 
@@ -1073,12 +1217,11 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
 
   void _manualLockAndExit() {
     _textController.clear();
-    AutoLockService().setStandbyServiceEnabled(false);
-    ref.read(autoLockProvider).triggerLock('manual_exit');
-    Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(builder: (_) => const GameHomeScreen()),
-      (route) => false,
-    );
+    // Keep native StealthStandbyService running in background for 24/7 hologram & disguised alerts,
+    // while immediately wiping chat RAM and locking the UI back to Cyber Circuit!
+    ref.read(wsClientProvider).disconnect();
+    ref.read(chatSessionProvider.notifier).clearSession();
+    ref.read(autoLockProvider).triggerLock('manual_exit', forceNotify: true);
   }
 
   void _startVoiceCall({bool video = false}) {
@@ -1122,18 +1265,25 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
     }
   }
 
-  String _getStatusText(S s) {
+  String _getStatusText(S s, int rttMs) {
+    final rttSuffix = rttMs > 0 ? ' • ${rttMs}ms' : '';
     switch (_connectionStatus) {
       case ConnectionStatus.peerOnline:
-        return s.tr('آنلاین • رمزنگاری سرتاسری', 'Online • E2EE Active');
+        return s.tr(
+          'آنلاین$rttSuffix • رمزنگاری سرتاسری',
+          'Online$rttSuffix • E2EE Active',
+        );
       case ConnectionStatus.authenticated:
-        return s.tr('آماده ارسال آفلاین و آنلاین', 'Offline & Online Ready');
+        return s.tr(
+          'آماده ارسال آفلاین و آنلاین$rttSuffix',
+          'Offline & Online Ready$rttSuffix',
+        );
       case ConnectionStatus.connected:
         return s.tr('در حال احراز هویت...', 'Authenticating...');
       case ConnectionStatus.connecting:
         return s.tr('در حال اتصال...', 'Connecting...');
       case ConnectionStatus.disconnected:
-        return s.tr('آفلاین', 'Offline');
+        return s.tr('آفلاین (تلاش خودکار)', 'Offline (retrying)');
     }
   }
 
@@ -1144,15 +1294,15 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
     final lang = ref.watch(appLocaleProvider);
     final s = S(lang);
     final titleText = widget.activeContact?.alias ??
-        (_activeToken.isNotEmpty ? _activeToken : 'SECRETPLAY');
-    final hasText = _textController.text.trim().isNotEmpty;
+        (_activeToken.isNotEmpty ? _activeToken : 'FARHA');
 
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): _manualLockAndExit,
       },
       child: Focus(
-        autofocus: true,
+        canRequestFocus: false,
+        skipTraversal: true,
         child: Directionality(
           textDirection: s.dir,
           child: Theme(
@@ -1220,37 +1370,47 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
-                                Row(
-                                  children: [
-                                    Container(
-                                      width: 7,
-                                      height: 7,
-                                      decoration: BoxDecoration(
-                                        color: _isPeerTyping
-                                            ? const Color(0xFF00E5FF)
-                                            : _getStatusColor(),
-                                        shape: BoxShape.circle,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 5),
-                                    Flexible(
-                                      child: Text(
-                                        _isPeerTyping
-                                            ? s.tr('در حال نوشتن...', 'typing...')
-                                            : _getStatusText(s),
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          color: _isPeerTyping
-                                              ? const Color(0xFF00E5FF)
-                                              : _getStatusColor(),
-                                          fontSize: 11,
-                                          fontWeight: _isPeerTyping
-                                              ? FontWeight.bold
-                                              : FontWeight.normal,
+                                AnimatedBuilder(
+                                  animation: Listenable.merge([
+                                    _peerTypingNotifier,
+                                    _liveRttNotifier,
+                                  ]),
+                                  builder: (context, _) {
+                                    final peerTyping = _peerTypingNotifier.value;
+                                    final rttMs = _liveRttNotifier.value;
+                                    return Row(
+                                      children: [
+                                        Container(
+                                          width: 7,
+                                          height: 7,
+                                          decoration: BoxDecoration(
+                                            color: peerTyping
+                                                ? const Color(0xFF00E5FF)
+                                                : _getStatusColor(),
+                                            shape: BoxShape.circle,
+                                          ),
                                         ),
-                                      ),
-                                    ),
-                                  ],
+                                        const SizedBox(width: 5),
+                                        Flexible(
+                                          child: Text(
+                                            peerTyping
+                                                ? s.tr('در حال نوشتن...', 'typing...')
+                                                : _getStatusText(s, rttMs),
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: peerTyping
+                                                  ? const Color(0xFF00E5FF)
+                                                  : _getStatusColor(),
+                                              fontSize: 11,
+                                              fontWeight: peerTyping
+                                                  ? FontWeight.bold
+                                                  : FontWeight.normal,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  },
                                 ),
                               ],
                             ),
@@ -1259,10 +1419,16 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                       ),
                     ),
                     actions: [
-                      IconButton(
-                        icon: const Icon(Icons.radar_rounded, color: Color(0xFFFFD60A)),
-                        tooltip: s.tr('پینگ مخفی (من آنلاینم)', 'Stealth Ping (I am Online)'),
-                        onPressed: _sendStealthOnlinePing,
+                      GestureDetector(
+                        onLongPress: _sendStealthOnlinePing,
+                        child: IconButton(
+                          icon: const Icon(Icons.radar_rounded, color: Color(0xFFFFD60A)),
+                          tooltip: s.tr(
+                            'استودیو اعلام حضور امنیتی روی صفحه 📡 (نگه‌داشتن = پینگ سریع)',
+                            'Stealth Screen Presence Studio 📡 (Hold = Fast Ping)',
+                          ),
+                          onPressed: _openPresenceBeaconStudio,
+                        ),
                       ),
                       IconButton(
                         icon: const Icon(Icons.call_rounded, color: Color(0xFF00FFA3)),
@@ -1277,6 +1443,11 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                         onPressed: _connectionStatus == ConnectionStatus.peerOnline
                             ? () => _startVoiceCall(video: true)
                             : null,
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.shield_rounded, color: Color(0xFFFF453A)),
+                        tooltip: s.tr('قفل اضطراری فوری (بازگشت به بازی)', 'Instant Panic Lock'),
+                        onPressed: _manualLockAndExit,
                       ),
                       PopupMenuButton<String>(
                         icon: const Icon(Icons.more_vert_rounded, color: Colors.white70),
@@ -1353,8 +1524,9 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                   ),
                   body: Column(
                     children: [
-                      // Messages List
+                      // Messages List (keyed slot so sibling inserts NEVER shift TextField!)
                       Expanded(
+                        key: const ValueKey('chat_messages_slot'),
                         child: Container(
                           decoration: const BoxDecoration(
                             gradient: RadialGradient(
@@ -1414,48 +1586,85 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                                     ),
                                   ),
                                 )
-                              : ListView.builder(
-                                  controller: _scrollController,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 14,
-                                  ),
-                                  itemCount: messages.length,
-                                  itemBuilder: (context, index) =>
-                                      _buildMessageBubble(messages[index], s),
+                              : Stack(
+                                  children: [
+                                    ListView.builder(
+                                      controller: _scrollController,
+                                      cacheExtent: 640,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 14,
+                                      ),
+                                      itemCount: messages.length,
+                                      itemBuilder: (context, index) {
+                                        final m = messages[index];
+                                        return RepaintBoundary(
+                                          key: ValueKey(m.id),
+                                          child: _buildMessageBubble(m, s),
+                                        );
+                                      },
+                                    ),
+                                    if (_showJumpToBottom)
+                                      Positioned(
+                                        right: 16,
+                                        bottom: 12,
+                                        child: FloatingActionButton.small(
+                                          heroTag: 'chat_jump_bottom',
+                                          backgroundColor: const Color(0xFF171A26),
+                                          foregroundColor: const Color(0xFF00E5FF),
+                                          onPressed: _scrollToBottom,
+                                          child: const Icon(
+                                            Icons.keyboard_arrow_down_rounded,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
                                 ),
                         ),
                       ),
 
-                      // Typing Indicator Strip
-                      if (_isPeerTyping)
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                          color: const Color(0xFF0E111C),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.more_horiz_rounded,
-                                  color: Color(0xFF00E5FF), size: 20),
-                              const SizedBox(width: 6),
-                              Text(
-                                s.tr(
-                                  '$titleText در حال نوشتن است...',
-                                  '$titleText is typing...',
+                      // Typing Indicator Strip — isolated ValueListenableBuilder with fixed Key
+                      // so partner typing NEVER rebuilds the screen or drops our open keyboard!
+                      ValueListenableBuilder<bool>(
+                        key: const ValueKey('chat_peer_typing_slot'),
+                        valueListenable: _peerTypingNotifier,
+                        builder: (context, peerTyping, _) {
+                          if (!peerTyping) return const SizedBox.shrink();
+                          return Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                            color: const Color(0xFF0E111C),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.more_horiz_rounded,
+                                    color: Color(0xFF00E5FF), size: 20),
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    s.tr(
+                                      '$titleText در حال نوشتن است...',
+                                      '$titleText is typing...',
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Color(0xFF00E5FF),
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
                                 ),
-                                style: const TextStyle(
-                                  color: Color(0xFF00E5FF),
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
 
-                      // Expandable Clean Attachment Dock (+ Menu)
-                      if (_showAttachDock)
-                        Container(
+                      // Expandable Clean Attachment Dock (+ Menu) — fixed keyed slot
+                      KeyedSubtree(
+                        key: const ValueKey('chat_attach_dock_slot'),
+                        child: !_showAttachDock
+                            ? const SizedBox.shrink()
+                            : Container(
                           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                           decoration: const BoxDecoration(
                             color: Color(0xFF11131E),
@@ -1522,6 +1731,12 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                               ),
                               _buildAttachTile(
                                 icon: Icons.radar_rounded,
+                                label: s.tr('اعلام حضور امن', 'Presence Studio'),
+                                color: const Color(0xFF00FFA3),
+                                onTap: _openPresenceBeaconStudio,
+                              ),
+                              _buildAttachTile(
+                                icon: Icons.notifications_active_rounded,
                                 label: s.tr('پینگ مخفی', 'Stealth Ping'),
                                 color: const Color(0xFFFFD60A),
                                 onTap: _sendStealthOnlinePing,
@@ -1548,9 +1763,57 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                             ],
                           ),
                         ),
+                      ),
 
-                      // Sleek Modern Input Bar
+                      // Quote-Reply Preview Strip — fixed keyed slot
+                      KeyedSubtree(
+                        key: const ValueKey('chat_reply_preview_slot'),
+                        child: _replyingToMessage == null
+                            ? const SizedBox.shrink()
+                            : Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          decoration: const BoxDecoration(
+                            color: Color(0xFF121626),
+                            border: Border(
+                              top: BorderSide(color: Color(0xFF00E5FF), width: 1.2),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.reply_rounded,
+                                  color: Color(0xFF00E5FF), size: 18),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  _replyingToMessage!.text.isNotEmpty
+                                      ? _replyingToMessage!.text
+                                          .replaceAll('\n', ' ')
+                                      : s.tr('رسانه / استیکر', 'Media / Sticker'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 12.5,
+                                  ),
+                                ),
+                              ),
+                              InkWell(
+                                onTap: () =>
+                                    setState(() => _replyingToMessage = null),
+                                child: const Padding(
+                                  padding: EdgeInsets.all(4.0),
+                                  child: Icon(Icons.close_rounded,
+                                      color: Colors.white54, size: 18),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+
+                      // Sleek Modern Input Bar — fixed keyed slot + dedicated FocusNode
                       Container(
+                        key: const ValueKey('chat_input_bar_slot'),
                         padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
                         decoration: const BoxDecoration(
                           color: Color(0xFF0D0F18),
@@ -1584,8 +1847,12 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                               ),
                               Expanded(
                                 child: TextField(
+                                  key: const ValueKey('chat_main_text_field'),
                                   controller: _textController,
+                                  focusNode: _inputFocusNode,
+                                  textInputAction: TextInputAction.send,
                                   onChanged: _onTextChanged,
+                                  onEditingComplete: _sendMessage,
                                   style: const TextStyle(color: Colors.white, fontSize: 15),
                                   decoration: InputDecoration(
                                     hintText: _sendNextTextAsFlash
@@ -1643,33 +1910,38 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                                 ),
                               ),
                               const SizedBox(width: 8),
-                              GestureDetector(
-                                onTap: hasText ? _sendMessage : _openVoiceRecorder,
-                                child: Container(
-                                  width: 44,
-                                  height: 44,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    gradient: LinearGradient(
-                                      colors: _sendNextTextAsFlash
-                                          ? [const Color(0xFFFF007A), const Color(0xFFFF5E00)]
-                                          : (hasText
-                                              ? [const Color(0xFF00FFA3), const Color(0xFF00E5FF)]
-                                              : [const Color(0xFF9D4EDD), const Color(0xFF5E5CE6)]),
+                              ValueListenableBuilder<bool>(
+                                valueListenable: _hasTextNotifier,
+                                builder: (context, hasText, _) {
+                                  return GestureDetector(
+                                    onTap: hasText ? _sendMessage : _openVoiceRecorder,
+                                    child: Container(
+                                      width: 44,
+                                      height: 44,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        gradient: LinearGradient(
+                                          colors: _sendNextTextAsFlash
+                                              ? [const Color(0xFFFF007A), const Color(0xFFFF5E00)]
+                                              : (hasText
+                                                  ? [const Color(0xFF00FFA3), const Color(0xFF00E5FF)]
+                                                  : [const Color(0xFF9D4EDD), const Color(0xFF5E5CE6)]),
+                                        ),
+                                      ),
+                                      child: Icon(
+                                        hasText
+                                            ? (_sendNextTextAsFlash
+                                                ? Icons.bolt_rounded
+                                                : Icons.send_rounded)
+                                            : Icons.mic_rounded,
+                                        color: hasText && !_sendNextTextAsFlash
+                                            ? Colors.black
+                                            : Colors.white,
+                                        size: 21,
+                                      ),
                                     ),
-                                  ),
-                                  child: Icon(
-                                    hasText
-                                        ? (_sendNextTextAsFlash
-                                            ? Icons.bolt_rounded
-                                            : Icons.send_rounded)
-                                        : Icons.mic_rounded,
-                                    color: hasText && !_sendNextTextAsFlash
-                                        ? Colors.black
-                                        : Colors.white,
-                                    size: 21,
-                                  ),
-                                ),
+                                  );
+                                },
                               ),
                             ],
                           ),
@@ -1817,6 +2089,81 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
     );
   }
 
+  void _showMessageActionsSheet(EphemeralChatMessage msg, S s) {
+    HapticFeedback.mediumImpact();
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF131626),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetCtx) => SafeArea(
+        child: Directionality(
+          textDirection: s.dir,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.reply_rounded, color: Color(0xFF00E5FF)),
+                  title: Text(
+                    s.tr('پاسخ به این پیام (Reply)', 'Reply to message'),
+                    style: const TextStyle(color: Colors.white, fontSize: 14),
+                  ),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    setState(() => _replyingToMessage = msg);
+                  },
+                ),
+                if (msg.text.trim().isNotEmpty)
+                  ListTile(
+                    leading: const Icon(Icons.copy_rounded, color: Color(0xFF00FFA3)),
+                    title: Text(
+                      s.tr('کپی متن پیام', 'Copy text'),
+                      style: const TextStyle(color: Colors.white, fontSize: 14),
+                    ),
+                    onTap: () {
+                      Navigator.of(sheetCtx).pop();
+                      Clipboard.setData(ClipboardData(text: msg.text));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(s.tr('متن کپی شد ✓', 'Copied ✓')),
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                    },
+                  ),
+                ListTile(
+                  leading: const Icon(Icons.auto_awesome_rounded, color: Color(0xFFFF3D9A)),
+                  title: Text(
+                    s.tr('نمایش در قاب هولوگرام تمام‌صفحه ✨', 'Open in Hologram View ✨'),
+                    style: const TextStyle(color: Colors.white, fontSize: 14),
+                  ),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    setState(() => _activeFlashHologram = msg);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.delete_outline_rounded, color: Color(0xFFFF453A)),
+                  title: Text(
+                    s.tr('حذف فوری از حافظه گوشی', 'Delete from RAM now'),
+                    style: const TextStyle(color: Color(0xFFFF453A), fontSize: 14),
+                  ),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    ref.read(chatSessionProvider.notifier).removeMessageById(msg.id);
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildMessageBubble(EphemeralChatMessage msg, S s) {
     final timeStr = DateFormat('HH:mm').format(
       DateTime.fromMillisecondsSinceEpoch(msg.timestamp),
@@ -1836,7 +2183,15 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
 
     return Align(
       alignment: msg.isMe ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
+      child: GestureDetector(
+        onLongPress: () => _showMessageActionsSheet(msg, s),
+        onHorizontalDragEnd: (details) {
+          if ((details.primaryVelocity ?? 0).abs() > 260) {
+            HapticFeedback.selectionClick();
+            setState(() => _replyingToMessage = msg);
+          }
+        },
+        child: Container(
         margin: const EdgeInsets.only(bottom: 10),
         constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
         padding: isFlashCard
@@ -1915,6 +2270,24 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                             s.tr('فلش هولوگرافیک', 'Screen Flash'),
                             style: const TextStyle(
                               color: Color(0xFFFFD60A),
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    if (msg.cloakMode != null && msg.cloakMode != 'open')
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.shield_rounded, color: Color(0xFF00FFA3), size: 13),
+                          const SizedBox(width: 3),
+                          Text(
+                            msg.cloakMode == 'decoy'
+                                ? s.tr('پوشش رمزی', 'Decoy Cloak')
+                                : s.tr('پرده لمسی', 'Hold Veil'),
+                            style: const TextStyle(
+                              color: Color(0xFF00FFA3),
                               fontSize: 10,
                               fontWeight: FontWeight.bold,
                             ),
@@ -2017,7 +2390,10 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        s.isFa ? sticker.titleFa : sticker.titleEn,
+                        msg.text.trim().isNotEmpty
+                            ? msg.text
+                            : (s.isFa ? sticker.titleFa : sticker.titleEn),
+                        textAlign: TextAlign.center,
                         style: const TextStyle(
                           color: Colors.white,
                           fontWeight: FontWeight.bold,
@@ -2113,6 +2489,7 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
               ],
             ),
           ],
+        ),
         ),
       ),
     );

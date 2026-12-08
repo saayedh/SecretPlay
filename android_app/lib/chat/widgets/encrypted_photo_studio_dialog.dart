@@ -291,7 +291,7 @@ class _EncryptedPhotoStudioDialogState extends State<EncryptedPhotoStudioDialog>
             Text(
               _captionController.text.trim().isNotEmpty
                   ? _captionController.text
-                  : (isFa ? 'کارت تصویری رمزنگاری‌شده SecretPlay' : 'SecretPlay Encrypted Visual Card'),
+                  : (isFa ? 'کارت تصویری رمزنگاری‌شده FARHA' : 'FARHA Encrypted Visual Card'),
               textAlign: TextAlign.center,
               style: const TextStyle(
                 color: Colors.white,

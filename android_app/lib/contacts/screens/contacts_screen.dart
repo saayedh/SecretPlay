@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -14,9 +15,10 @@ import '../../networking/screens/qr_scanner_screen.dart';
 import '../../security/keystore_service.dart';
 import '../../security/screens/security_settings_screen.dart';
 import '../../chat/screens/private_chat_screen.dart';
-import '../../game/screens/game_home_screen.dart';
+import '../../chat/widgets/cyber_sticker_sheet.dart';
 import '../../ghost_touch/ghost_touch_theme.dart';
 import '../../ghost_touch/models/hologram_models.dart';
+import '../../ghost_touch/presence/presence_beacon_studio.dart';
 import '../../ghost_touch/stickers/ghost_sticker_painter.dart';
 import '../../ghost_touch/stickers/ghost_sticker_studio.dart';
 import '../../security/auto_lock_service.dart';
@@ -41,6 +43,8 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
   List<SecretContact> _contacts = [];
   bool _isLoading = true;
   bool _ignoringBattery = true;
+  int? _relayPingMs;
+  bool _probingRelay = false;
 
   @override
   void initState() {
@@ -62,7 +66,36 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _refreshOverlayAndBatteryStatus();
+      _probeRelayPing();
     }
+  }
+
+  Future<void> _probeRelayPing() async {
+    if (_probingRelay) return;
+    setState(() => _probingRelay = true);
+    final ms = await RelayDirectoryService.measureRelayPingMs();
+    if (!mounted) return;
+    setState(() {
+      _relayPingMs = ms;
+      _probingRelay = false;
+    });
+  }
+
+  String _formatRelativeTime(int ts, S s) {
+    if (ts <= 0) return '';
+    final diffSec =
+        ((DateTime.now().millisecondsSinceEpoch - ts) / 1000).floor();
+    if (diffSec < 60) return s.tr('همین الان', 'just now');
+    if (diffSec < 3600) {
+      final m = diffSec ~/ 60;
+      return s.tr('$m دقیقه پیش', '${m}m ago');
+    }
+    if (diffSec < 86400) {
+      final h = diffSec ~/ 3600;
+      return s.tr('$h ساعت پیش', '${h}h ago');
+    }
+    final d = diffSec ~/ 86400;
+    return s.tr('$d روز پیش', '${d}d ago');
   }
 
   Future<void> _refreshOverlayAndBatteryStatus() async {
@@ -143,7 +176,24 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
       initialFlashOnScreen: true,
     );
     if (res == null || !mounted) return;
+    await _dispatchStickerOrBeaconToContact(contact, res, s);
+  }
 
+  Future<void> _openPresenceBeaconForContact(SecretContact contact) async {
+    final s = S(ref.read(appLocaleProvider));
+    final res = await PresenceBeaconStudio.show(
+      context,
+      isFa: s.isFa,
+    );
+    if (res == null || !mounted) return;
+    await _dispatchStickerOrBeaconToContact(contact, res, s);
+  }
+
+  Future<void> _dispatchStickerOrBeaconToContact(
+    SecretContact contact,
+    CyberStickerSelection res,
+    S s,
+  ) async {
     String? targetDeviceId = contact.peerDeviceId;
     if (targetDeviceId == null || targetDeviceId.isEmpty) {
       final found = await RelayDirectoryService.lookupBySecretNumber(contact.contactId);
@@ -179,19 +229,37 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
         ? res.signaturePngBase64
         : await GhostStickerArtwork.renderStickerToPngBase64(res.sticker.ghostDef);
 
+    final bodyText = res.customCaption.trim().isNotEmpty
+        ? res.customCaption.trim()
+        : (s.isFa ? res.sticker.titleFa : res.sticker.titleEn);
+    final isCloaked = res.cloakMode != GhostCloakMode.open;
+    final metaJson = (isCloaked ||
+            res.isPresenceCheck ||
+            res.vibePattern != GhostVibePattern.heartbeat)
+        ? PresenceSignalMeta(
+            cloakMode: res.cloakMode,
+            vibePattern: res.vibePattern,
+            decoyTitle: res.decoyTitle,
+            isPresenceCheck: res.isPresenceCheck,
+          ).toJsonString()
+        : null;
+
     final ok = await RelayDirectoryService.pushInboxEvent(
       recipientDeviceId: targetDeviceId,
       senderDeviceId: _myDeviceId,
       eventType: 'flash_hologram',
       emoji: res.sticker.emoji,
-      title: res.signatureName ??
-          (s.isFa ? res.sticker.titleFa : res.sticker.titleEn),
-      body: s.isFa ? res.sticker.titleFa : res.sticker.titleEn,
+      title: isCloaked
+          ? res.decoyTitle
+          : (res.signatureName ??
+              (s.isFa ? res.sticker.titleFa : res.sticker.titleEn)),
+      body: bodyText,
       colorHex: GhostPalette.toHex(res.sticker.neonColor),
       mediaBase64: pngB64,
       flashSeconds: res.durationSec,
       roomToken: contact.roomToken,
       hologramStyle: res.hologramStyle.name,
+      cardDataJson: metaJson,
       stickerId: res.sticker.id,
     );
     HapticFeedback.mediumImpact();
@@ -201,11 +269,16 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
           behavior: SnackBarBehavior.floating,
           content: Text(
             ok
-                ? s.tr(
-                    '✨ استیکر هولوگرافیک مستقیم به صفحه ${contact.alias} ارسال شد!',
-                    '✨ Hologram sticker sent to ${contact.alias}\'s screen!',
-                  )
-                : s.tr('خطا در ارسال استیکر', 'Failed to push sticker'),
+                ? (res.isPresenceCheck
+                    ? s.tr(
+                        '📡 سیگنال حضور امنیتی (${res.cloakMode.label(true)}) روی صفحه ${contact.alias} تابانده شد!',
+                        '📡 Stealth presence signal sent to ${contact.alias}\'s screen!',
+                      )
+                    : s.tr(
+                        '✨ استیکر و پیام هولوگرافیک مستقیم به صفحه ${contact.alias} ارسال شد!',
+                        '✨ Hologram sticker sent to ${contact.alias}\'s screen!',
+                      ))
+                : s.tr('خطا در ارسال سیگنال', 'Failed to push signal'),
           ),
         ),
       );
@@ -213,9 +286,21 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
   }
 
   Future<void> _initMyIdentityAndContacts() async {
-    final deviceId = await _keystore.getOrCreateDeviceId();
-    var privKey = await _keystore.getIdentityPrivateKey();
-    var pubKey = await _keystore.getIdentityPublicKey();
+    // Load all identity & contact records in a single parallel batch for instant screen render!
+    final initialReads = await Future.wait<String?>([
+      _keystore.getOrCreateDeviceId(),
+      _keystore.getIdentityPrivateKey(),
+      _keystore.getIdentityPublicKey(),
+      _keystore.getMySecretNumber(),
+      _keystore.getContactsJson(),
+      _keystore.getPairToken(),
+    ]);
+    final deviceId = initialReads[0]!;
+    var privKey = initialReads[1];
+    var pubKey = initialReads[2];
+    var myNumber = initialReads[3];
+    final rawContacts = initialReads[4];
+    final legacyToken = initialReads[5];
 
     if (privKey == null || pubKey == null) {
       final kp = await _crypto.generateIdentityKeyPair();
@@ -227,10 +312,9 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
       );
     }
 
-    var myNumber = await _keystore.getMySecretNumber();
     if (myNumber == null || myNumber.isEmpty) {
       myNumber = SecretContact.deriveMySecretNumber('$deviceId:$pubKey');
-      await _keystore.saveMySecretNumber(myNumber);
+      unawaited(_keystore.saveMySecretNumber(myNumber));
     }
 
     final isDecoy = AutoLockService().isDecoyMode;
@@ -264,7 +348,6 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
       return;
     }
 
-    final rawContacts = await _keystore.getContactsJson();
     if (rawContacts != null && rawContacts.isNotEmpty) {
       try {
         final list = jsonDecode(rawContacts) as List<dynamic>;
@@ -274,7 +357,6 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
       } catch (_) {}
     }
 
-    final legacyToken = await _keystore.getPairToken();
     if (legacyToken != null &&
         legacyToken.isNotEmpty &&
         !loaded.any((c) => c.roomToken == legacyToken || c.contactId == legacyToken)) {
@@ -319,16 +401,19 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
       await _refreshOverlayAndBatteryStatus();
     }
 
-    await RelayDirectoryService.registerIdentity(
-      deviceId: deviceId,
-      secretNumber: myNumber,
-      publicKeyBase64: pubKey,
+    unawaited(_probeRelayPing());
+    unawaited(
+      RelayDirectoryService.registerIdentity(
+        deviceId: deviceId,
+        secretNumber: myNumber,
+        publicKeyBase64: pubKey,
+      ).then((_) {
+        if (mounted) {
+          final isFa = ref.read(appLocaleProvider) == AppLang.fa;
+          RelayDirectoryService.checkAndPromptUpdate(context, isFa: isFa);
+        }
+      }),
     );
-
-    if (mounted) {
-      final isFa = ref.read(appLocaleProvider) == AppLang.fa;
-      RelayDirectoryService.checkAndPromptUpdate(context, isFa: isFa);
-    }
   }
 
   Future<void> _persistContacts(List<SecretContact> list) async {
@@ -349,7 +434,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            s.tr('این شناسه متعلق به خود شماست!', 'That is your own SecretPlay ID!'),
+            s.tr('این شناسه متعلق به خود شماست!', 'That is your own FARHA ID!'),
           ),
         ),
       );
@@ -504,7 +589,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                s.tr('کارت دیجیتال و شناسه SecretPlay شما', 'Your SecretPlay Digital Pass'),
+                s.tr('کارت دیجیتال و شناسه فرها (FARHA) شما', 'Your FARHA Digital Pass'),
                 style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 16),
@@ -589,7 +674,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
                   fontFamily: 'monospace',
                 ),
                 decoration: InputDecoration(
-                  labelText: s.tr('شناسه اختصاصی مخاطب', 'Partner SecretPlay ID'),
+                  labelText: s.tr('شناسه اختصاصی فرها مخاطب', 'Partner FARHA ID'),
                   hintText: 'SP-742-918',
                   labelStyle: const TextStyle(color: Colors.white70, fontSize: 12),
                   hintStyle: const TextStyle(color: Colors.white24),
@@ -683,16 +768,71 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
             icon: const Icon(Icons.lock_rounded, color: Color(0xFFFF453A)),
             tooltip: s.tr('قفل فوری و بازگشت به بازی', 'Lock & Return to Game'),
             onPressed: () {
-              AutoLockService().triggerLock('manual_exit');
-              Navigator.of(context).pushAndRemoveUntil(
-                MaterialPageRoute(builder: (_) => const GameHomeScreen()),
-                (route) => false,
-              );
+              AutoLockService().triggerLock('manual_exit', forceNotify: true);
             },
           ),
-          title: Text(
-            s.tr('SecretPlay • پیام‌رسان امن', 'SecretPlay • Secure Vault'),
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+          title: Row(
+            children: [
+              Flexible(
+                child: Text(
+                  s.tr('فرها • FARHA', 'FARHA'),
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                ),
+              ),
+              const SizedBox(width: 8),
+              InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: _probeRelayPing,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: (_relayPingMs != null
+                            ? const Color(0xFF00FFA3)
+                            : Colors.amber)
+                        .withOpacity(0.14),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: (_relayPingMs != null
+                              ? const Color(0xFF00FFA3)
+                              : Colors.amber)
+                          .withOpacity(0.5),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: _relayPingMs != null
+                              ? const Color(0xFF00FFA3)
+                              : Colors.amber,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        _probingRelay
+                            ? '...'
+                            : (_relayPingMs != null
+                                ? '${_relayPingMs}ms'
+                                : s.tr('تست', 'Ping')),
+                        style: TextStyle(
+                          color: _relayPingMs != null
+                              ? const Color(0xFF00FFA3)
+                              : Colors.amber,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.bold,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ),
           actions: [
             IconButton(
@@ -797,7 +937,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    s.tr('شناسه اختصاصی شما', 'Your SecretPlay ID'),
+                                    s.tr('شناسه اختصاصی فرها شما', 'Your FARHA ID'),
                                     style: const TextStyle(color: Colors.white60, fontSize: 11),
                                   ),
                                   SelectableText(
@@ -1009,8 +1149,8 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
                               decoration: InputDecoration(
                                 prefixIcon: const Icon(Icons.search_rounded, color: Color(0xFF00E5FF)),
                                 hintText: s.tr(
-                                  'شماره SecretPlay مخاطب را بزنید (مثلاً SP-742-918)...',
-                                  'Enter ID (e.g. SP-742-918) or search...',
+                                  'شناسه فرها مخاطب را بزنید (مثلاً SP-742-918)...',
+                                  'Enter FARHA ID (e.g. SP-742-918) or search...',
                                 ),
                                 hintStyle: const TextStyle(color: Colors.white38, fontSize: 12),
                                 filled: true,
@@ -1059,8 +1199,8 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
                                     const SizedBox(height: 12),
                                     Text(
                                       s.tr(
-                                        'هنوز گفتگویی ندارید.\nشماره SecretPlay دوستتان را بالا وارد کنید یا دکمه «مخاطب جدید» را بزنید.',
-                                        'No chats yet.\nEnter your partner\'s SecretPlay ID above or tap New Chat.',
+                                        'هنوز گفتگویی ندارید.\nشناسه فرها (FARHA) دوستتان را بالا وارد کنید یا دکمه «مخاطب جدید» را بزنید.',
+                                        'No chats yet.\nEnter your partner\'s FARHA ID above or tap New Chat.',
                                       ),
                                       textAlign: TextAlign.center,
                                       style: const TextStyle(color: Colors.white54, fontSize: 13),
@@ -1152,6 +1292,19 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
                                                           ? const Color(0xFF00FFA3)
                                                           : Colors.amber,
                                                     ),
+                                                    if (contact.lastActiveAt > 0) ...[
+                                                      const SizedBox(width: 6),
+                                                      Flexible(
+                                                        child: Text(
+                                                          '• ${_formatRelativeTime(contact.lastActiveAt, s)}',
+                                                          overflow: TextOverflow.ellipsis,
+                                                          style: const TextStyle(
+                                                            color: Colors.white38,
+                                                            fontSize: 10.5,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ],
                                                   ],
                                                 ),
                                               ],
@@ -1187,19 +1340,25 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> with WidgetsBin
                                             onPressed: () => _sendQuickContactPush(
                                                 contact, 'heartbeat_pulse'),
                                           ),
-                                          IconButton(
-                                            visualDensity: VisualDensity.compact,
-                                            padding: EdgeInsets.zero,
-                                            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                                            icon: const Icon(
-                                              Icons.radar_rounded,
-                                              color: Color(0xFFFFD60A),
-                                              size: 19,
-                                            ),
-                                            tooltip:
-                                                s.tr('پینگ مخفی من آنلاینم', 'Stealth Ping'),
-                                            onPressed: () =>
+                                          GestureDetector(
+                                            onLongPress: () =>
                                                 _sendQuickContactPush(contact, 'stealth_ping'),
+                                            child: IconButton(
+                                              visualDensity: VisualDensity.compact,
+                                              padding: EdgeInsets.zero,
+                                              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                              icon: const Icon(
+                                                Icons.radar_rounded,
+                                                color: Color(0xFFFFD60A),
+                                                size: 19,
+                                              ),
+                                              tooltip: s.tr(
+                                                'استودیو اعلام حضور امنیتی روی صفحه 📡 (نگه‌داشتن = پینگ سریع)',
+                                                'Stealth Screen Presence Studio 📡 (Hold = Fast Ping)',
+                                              ),
+                                              onPressed: () =>
+                                                  _openPresenceBeaconForContact(contact),
+                                            ),
                                           ),
                                           IconButton(
                                             visualDensity: VisualDensity.compact,

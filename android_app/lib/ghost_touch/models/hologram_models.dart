@@ -181,6 +181,146 @@ extension FlashCardTemplateExt on FlashCardTemplate {
 
 enum OverlayPosition { top, center, bottom }
 
+enum GhostCloakMode {
+  open,
+  veil,
+  decoy,
+}
+
+extension GhostCloakModeExt on GhostCloakMode {
+  String label(bool isFa) {
+    switch (this) {
+      case GhostCloakMode.open:
+        return isFa ? 'آشکار هولوگرافیک' : 'Direct Hologram';
+      case GhostCloakMode.veil:
+        return isFa
+            ? 'پرده ضدنگاه (نگه‌داشتن انگشت برای رمزگشایی)'
+            : 'Privacy Veil (Hold to Reveal)';
+      case GhostCloakMode.decoy:
+        return isFa
+            ? 'کد رمزی پوششی (اعلان عادی FARHA)'
+            : 'Covert Decoy Code';
+    }
+  }
+
+  String shortLabel(bool isFa) {
+    switch (this) {
+      case GhostCloakMode.open:
+        return isFa ? 'آشکار ✨' : 'Open ✨';
+      case GhostCloakMode.veil:
+        return isFa ? 'پرده لمسی 🔒' : 'Hold-Veil 🔒';
+      case GhostCloakMode.decoy:
+        return isFa ? 'پوشش رمزی 🎭' : 'Decoy 🎭';
+    }
+  }
+
+  IconData get icon {
+    switch (this) {
+      case GhostCloakMode.open:
+        return Icons.auto_awesome_rounded;
+      case GhostCloakMode.veil:
+        return Icons.fingerprint_rounded;
+      case GhostCloakMode.decoy:
+        return Icons.theater_comedy_rounded;
+    }
+  }
+
+  static GhostCloakMode parse(String? raw) {
+    switch (raw) {
+      case 'veil':
+        return GhostCloakMode.veil;
+      case 'decoy':
+        return GhostCloakMode.decoy;
+      case 'open':
+      default:
+        return GhostCloakMode.open;
+    }
+  }
+}
+
+enum GhostVibePattern {
+  heartbeat,
+  morseLove,
+  softWave,
+  doubleShock,
+  silent,
+}
+
+extension GhostVibePatternExt on GhostVibePattern {
+  String label(bool isFa) {
+    switch (this) {
+      case GhostVibePattern.heartbeat:
+        return isFa ? 'ضربان قلب زنده' : 'Heartbeat';
+      case GhostVibePattern.morseLove:
+        return isFa ? 'مورس مخفی (••—•)' : 'Secret Morse';
+      case GhostVibePattern.softWave:
+        return isFa ? 'موج آرام نامحسوس' : 'Soft Whisper';
+      case GhostVibePattern.doubleShock:
+        return isFa ? 'شوک فوری دوتایی' : 'Urgent Double';
+      case GhostVibePattern.silent:
+        return isFa ? 'کاملاً بی‌صدا (فقط نور)' : 'Silent Light';
+    }
+  }
+
+  static GhostVibePattern parse(String? raw) {
+    switch (raw) {
+      case 'morseLove':
+      case 'morse':
+        return GhostVibePattern.morseLove;
+      case 'softWave':
+        return GhostVibePattern.softWave;
+      case 'doubleShock':
+        return GhostVibePattern.doubleShock;
+      case 'silent':
+        return GhostVibePattern.silent;
+      case 'heartbeat':
+      default:
+        return GhostVibePattern.heartbeat;
+    }
+  }
+}
+
+class PresenceSignalMeta {
+  final GhostCloakMode cloakMode;
+  final GhostVibePattern vibePattern;
+  final String decoyTitle;
+  final bool isPresenceCheck;
+
+  const PresenceSignalMeta({
+    this.cloakMode = GhostCloakMode.open,
+    this.vibePattern = GhostVibePattern.heartbeat,
+    this.decoyTitle = '⚡ FARHA • همگام‌سازی انرژی مرحله',
+    this.isPresenceCheck = false,
+  });
+
+  String toJsonString() => jsonEncode({
+        '_presenceMeta': 1,
+        'cloakMode': cloakMode.name,
+        'vibePattern': vibePattern.name,
+        'decoyTitle': decoyTitle,
+        'isPresenceCheck': isPresenceCheck,
+      });
+
+  static PresenceSignalMeta? fromJsonString(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      if (map['_presenceMeta'] != 1 && !map.containsKey('cloakMode')) {
+        return null;
+      }
+      return PresenceSignalMeta(
+        cloakMode: GhostCloakModeExt.parse(map['cloakMode'] as String?),
+        vibePattern: GhostVibePatternExt.parse(map['vibePattern'] as String?),
+        decoyTitle: (map['decoyTitle'] as String?) ??
+            '⚡ FARHA • همگام‌سازی انرژی مرحله',
+        isPresenceCheck: map['isPresenceCheck'] == true,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
 enum GhostDisplayScope {
   smartScreen,
   selectedApps,
@@ -339,7 +479,9 @@ class FlashCardData {
   static FlashCardData? fromJsonString(String? raw) {
     if (raw == null || raw.isEmpty) return null;
     try {
-      return FlashCardData.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      if (map['_presenceMeta'] == 1) return null;
+      return FlashCardData.fromJson(map);
     } catch (_) {
       return null;
     }
@@ -627,6 +769,33 @@ class GhostReactionMeta {
     stickerId: 'presence_virtual_hug',
   );
 
+  static const GhostReactionMeta statusFree = GhostReactionMeta(
+    key: 'status_free',
+    titleFa: '🟢 الان آزادم، بیا چت!',
+    titleEn: '🟢 Free Right Now — Come Chat!',
+    color: GhostPalette.neonGreen,
+    icon: Icons.check_circle_rounded,
+    stickerId: 'presence_free_now',
+  );
+
+  static const GhostReactionMeta statusSoon = GhostReactionMeta(
+    key: 'status_soon',
+    titleFa: '⏳ چند دقیقه دیگه میام پیشت',
+    titleEn: '⏳ Be Right There in a Few Minutes',
+    color: GhostPalette.amberGold,
+    icon: Icons.schedule_rounded,
+    stickerId: 'presence_coffee_sync',
+  );
+
+  static const GhostReactionMeta statusBusy = GhostReactionMeta(
+    key: 'status_busy',
+    titleFa: '🔴 فعلاً پیش جمع‌ام، سر فرصت پیام میدم',
+    titleEn: '🔴 Around People Now — Will Text Soon',
+    color: Color(0xFFFF6B6B),
+    icon: Icons.shield_rounded,
+    stickerId: 'presence_busy_shield',
+  );
+
   static GhostReactionMeta of(String? key) {
     switch (key) {
       case 'mega_heart':
@@ -637,6 +806,12 @@ class GhostReactionMeta {
         return bolt;
       case 'hug':
         return hug;
+      case 'status_free':
+        return statusFree;
+      case 'status_soon':
+        return statusSoon;
+      case 'status_busy':
+        return statusBusy;
       case 'heart':
       default:
         return heart;

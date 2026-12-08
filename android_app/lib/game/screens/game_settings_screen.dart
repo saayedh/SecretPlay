@@ -51,7 +51,7 @@ class _GameSettingsScreenState extends State<GameSettingsScreen> {
             const SizedBox(height: 24),
             const Center(
               child: Text(
-                'Cyber Circuit Arcade Engine v1.0.4',
+                'FARHA Arcade Engine v2.4.0',
                 style: TextStyle(color: Colors.white24, fontSize: 12),
               ),
             ),

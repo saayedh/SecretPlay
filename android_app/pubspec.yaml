@@ -1,7 +1,7 @@
 name: secretplay
-description: "SecretPlay - Private Dual-Persona Two-Device Encrypted Application"
+description: "FARHA (فرها) - Private Holographic & Encrypted Application"
 publish_to: "none"
-version: 2.2.0+11
+version: 2.4.0+13
 
 environment:
   sdk: ">=3.2.0 <4.0.0"

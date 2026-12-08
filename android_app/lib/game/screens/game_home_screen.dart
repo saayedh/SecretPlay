@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../security/auto_lock_service.dart';
 import '../controllers/game_controller.dart';
 import '../models/game_board.dart';
 import 'game_levels_screen.dart';
@@ -132,22 +133,76 @@ class _GameHomeScreenState extends ConsumerState<GameHomeScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               const Text(
-                                'CYBER CIRCUIT',
+                                'FARHA',
                                 style: TextStyle(
                                   color: Colors.white,
-                                  fontSize: 16,
+                                  fontSize: 17,
                                   fontWeight: FontWeight.w900,
-                                  letterSpacing: 1.4,
+                                  letterSpacing: 2.0,
                                 ),
                               ),
-                              Text(
-                                'SECTOR ${gameState.level.toString().padLeft(2, '0')}',
-                                style: const TextStyle(
-                                  color: Color(0xFF00E5FF),
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 1.2,
-                                ),
+                              Row(
+                                children: [
+                                  Text(
+                                    'SECTOR ${gameState.level.toString().padLeft(2, '0')}',
+                                    style: const TextStyle(
+                                      color: Color(0xFF00E5FF),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 1.2,
+                                    ),
+                                  ),
+                                  ValueListenableBuilder<bool>(
+                                    valueListenable:
+                                        AutoLockService().hasCovertUnreadSignal,
+                                    builder: (_, hasSignal, __) {
+                                      if (!hasSignal) {
+                                        return const SizedBox.shrink();
+                                      }
+                                      return Container(
+                                        margin: const EdgeInsets.only(left: 6),
+                                        width: 6,
+                                        height: 6,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: const Color(0xFF00FFA3),
+                                          boxShadow: [
+                                            BoxShadow(
+                                              color: const Color(0xFF00FFA3)
+                                                  .withOpacity(0.8),
+                                              blurRadius: 6,
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                  if (gameState.combo >= 2) ...[
+                                    const SizedBox(width: 8),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 1,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFFF2A85)
+                                            .withOpacity(0.22),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: const Color(0xFFFF2A85),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        'COMBO x${gameState.combo}',
+                                        style: const TextStyle(
+                                          color: Color(0xFFFF2A85),
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.w900,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
                             ],
                           ),
@@ -220,6 +275,15 @@ class _GameHomeScreenState extends ConsumerState<GameHomeScreen> {
                             Icons.flag_rounded,
                           ),
                         ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _buildStatCard(
+                            'BEST',
+                            '${gameState.bestScore}',
+                            const Color(0xFFFFD700),
+                            Icons.workspace_premium_rounded,
+                          ),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 10),
@@ -273,6 +337,7 @@ class _GameHomeScreenState extends ConsumerState<GameHomeScreen> {
                           final tile = gameState.grid[r][c];
                           final isSelected = gameState.selectedTile?.row == r &&
                               gameState.selectedTile?.col == c;
+                          final isHinted = gameState.hintCoords.contains('$r:$c');
                           final grad = _getGemGradient(tile.type);
 
                           return GestureDetector(
@@ -283,22 +348,28 @@ class _GameHomeScreenState extends ConsumerState<GameHomeScreen> {
                             child: AnimatedContainer(
                               duration: const Duration(milliseconds: 180),
                               curve: Curves.easeOut,
-                              transform: isSelected
+                              transform: (isSelected || isHinted)
                                   ? (Matrix4.identity()..scale(1.08))
                                   : Matrix4.identity(),
                               decoration: BoxDecoration(
                                 gradient: LinearGradient(
                                   colors: [
-                                    grad[0].withOpacity(isSelected ? 0.55 : 0.22),
-                                    grad[1].withOpacity(isSelected ? 0.38 : 0.10),
+                                    grad[0].withOpacity(
+                                        (isSelected || isHinted) ? 0.55 : 0.22),
+                                    grad[1].withOpacity(
+                                        (isSelected || isHinted) ? 0.38 : 0.10),
                                   ],
                                   begin: Alignment.topLeft,
                                   end: Alignment.bottomRight,
                                 ),
                                 borderRadius: BorderRadius.circular(11),
                                 border: Border.all(
-                                  color: isSelected ? Colors.white : grad[0].withOpacity(0.55),
-                                  width: isSelected ? 2.2 : 1.0,
+                                  color: isSelected
+                                      ? Colors.white
+                                      : (isHinted
+                                          ? const Color(0xFFFFD700)
+                                          : grad[0].withOpacity(0.55)),
+                                  width: (isSelected || isHinted) ? 2.2 : 1.0,
                                 ),
                                 boxShadow: isSelected
                                     ? [
@@ -326,6 +397,60 @@ class _GameHomeScreenState extends ConsumerState<GameHomeScreen> {
                 ),
               ),
 
+              if (gameState.isLevelCleared || gameState.isGameOver)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: gameState.isLevelCleared
+                          ? const Color(0xFF00FFA3).withOpacity(0.15)
+                          : const Color(0xFFFF453A).withOpacity(0.15),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: gameState.isLevelCleared
+                            ? const Color(0xFF00FFA3)
+                            : const Color(0xFFFF453A),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          gameState.isLevelCleared
+                              ? '🏆 SECTOR ${gameState.level} CLEARED!'
+                              : '⚡ OUT OF MOVES',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13,
+                          ),
+                        ),
+                        ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: gameState.isLevelCleared
+                                ? const Color(0xFF00FFA3)
+                                : const Color(0xFF00E5FF),
+                            foregroundColor: Colors.black,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 14, vertical: 8),
+                          ),
+                          onPressed: () => gameNotifier.startLevel(
+                            gameState.isLevelCleared
+                                ? gameState.level + 1
+                                : gameState.level,
+                          ),
+                          child: Text(
+                            gameState.isLevelCleared ? 'NEXT SECTOR →' : 'RETRY',
+                            style: const TextStyle(
+                                fontWeight: FontWeight.w900, fontSize: 12),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
               // Bottom Action Dock
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 14),
@@ -348,13 +473,27 @@ class _GameHomeScreenState extends ConsumerState<GameHomeScreen> {
                           );
                         },
                       ),
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.lightbulb_outline_rounded, size: 18),
+                        label: const Text('HINT'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFFFFD700),
+                          side: const BorderSide(color: Color(0xFFFFD700)),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                        ),
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          gameNotifier.showHint();
+                        },
+                      ),
                       ElevatedButton.icon(
                         icon: const Icon(Icons.refresh_rounded, size: 20),
                         label: const Text('NEW GAME'),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: const Color(0xFF00FFA3),
                           foregroundColor: Colors.black,
-                          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+                          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                         ),
                         onPressed: () => gameNotifier.startLevel(gameState.level),

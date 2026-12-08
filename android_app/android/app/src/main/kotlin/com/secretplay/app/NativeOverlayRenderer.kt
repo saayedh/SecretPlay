@@ -967,10 +967,13 @@ object NativeOverlayRenderer {
         val prefs = readPrefs(context)
         val gravPair = resolveGravityAndOffset(context, prefs.position)
         val (borderHex, captionText) = when (reactionType) {
-            "spark" -> "#FFC857" to "✨ جرقه طلایی • Ghost Touch"
-            "bolt" -> "#00E5FF" to "⚡ موج انرژی سایبری • Ghost Touch"
-            "hug" -> "#00FFA3" to "🫂 بغل مجازی گرم • Ghost Touch"
-            else -> "#FF3D9A" to "💖 واکنش هولوگرام • Ghost Touch"
+            "spark" -> "#FFC857" to "✨ جرقه طلایی • FARHA"
+            "bolt" -> "#00E5FF" to "⚡ موج انرژی سایبری • FARHA"
+            "hug" -> "#00FFA3" to "🫂 بغل مجازی گرم • FARHA"
+            "status_free" -> "#00FFA3" to "🟢 الان آزادم، بیا چت! • FARHA"
+            "status_soon" -> "#FFC857" to "⏳ چند دقیقه دیگه میام پیشت • FARHA"
+            "status_busy" -> "#FF6B6B" to "🔴 فعلاً پیش جمع‌ام (سر فرصت پیام میدم)"
+            else -> "#FF3D9A" to "💖 واکنش هولوگرام • FARHA"
         }
 
         val container = LinearLayout(context).apply {
@@ -1091,20 +1094,34 @@ object NativeOverlayRenderer {
         var resolvedAccentHex = colorHex
         var resolvedTextColor = Color.WHITE
         var resolvedBody = body
+        var cloakMode = "open"
+        var decoyTitle = "⚡ FARHA • همگام‌سازی انرژی مرحله"
+        var isPresenceCheck = false
 
         if (cardDataJson.isNotEmpty()) {
             try {
                 val cardObj = JSONObject(cardDataJson)
-                val cardAccent = cardObj.optString("accentColorHex", "")
-                if (cardAccent.isNotEmpty()) resolvedAccentHex = cardAccent
-                val cardTextHex = cardObj.optString("textColorHex", "")
-                if (cardTextHex.isNotEmpty()) {
-                    resolvedTextColor = Color.parseColor(cardTextHex)
+                if (cardObj.optInt("_presenceMeta", 0) == 1) {
+                    cloakMode = cardObj.optString("cloakMode", "open")
+                    val dt = cardObj.optString("decoyTitle", "")
+                    if (dt.isNotEmpty()) decoyTitle = dt
+                    isPresenceCheck = cardObj.optBoolean("isPresenceCheck", false)
+                } else {
+                    val cardAccent = cardObj.optString("accentColorHex", "")
+                    if (cardAccent.isNotEmpty()) resolvedAccentHex = cardAccent
+                    val cardTextHex = cardObj.optString("textColorHex", "")
+                    if (cardTextHex.isNotEmpty()) {
+                        resolvedTextColor = Color.parseColor(cardTextHex)
+                    }
+                    val cardText = cardObj.optString("text", "")
+                    if (cardText.isNotEmpty()) resolvedBody = cardText
+                    val cm = cardObj.optString("cloakMode", "")
+                    if (cm.isNotEmpty()) cloakMode = cm
                 }
-                val cardText = cardObj.optString("text", "")
-                if (cardText.isNotEmpty()) resolvedBody = cardText
             } catch (_: Exception) {}
         }
+
+        var veilUnlocked = (cloakMode == "open")
 
         val (baseAccent, surfaceBg, styleBadge) = styleColors(hologramStyle, resolvedAccentHex)
         val accent = try {
@@ -1164,7 +1181,7 @@ object NativeOverlayRenderer {
             gravity = Gravity.CENTER_VERTICAL
         }
         val styleTv = TextView(context).apply {
-            text = styleBadge
+            text = if (veilUnlocked) styleBadge else "⚡ FARHA • سینک انرژی"
             textSize = 11.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(accent)
@@ -1201,6 +1218,43 @@ object NativeOverlayRenderer {
         topRow.addView(closeBtn)
         card.addView(topRow)
 
+        val veilContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = if (veilUnlocked) View.GONE else View.VISIBLE
+            setPadding(dp(context, 12), dp(context, 18), dp(context, 12), dp(context, 12))
+        }
+        val veilIconTv = TextView(context).apply {
+            text = if (cloakMode == "decoy") "⚡" else "🔐"
+            textSize = 36f
+            gravity = Gravity.CENTER
+        }
+        val veilTitleTv = TextView(context).apply {
+            text = decoyTitle
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            maxWidth = dp(context, 270)
+            setPadding(0, dp(context, 8), 0, dp(context, 4))
+        }
+        val veilHintTv = TextView(context).apply {
+            text = "نگه‌داشتن انگشت یا دابل‌تپ برای رمزگشایی 🔐"
+            textSize = 10.5f
+            setTextColor(Color.parseColor("#99FFFFFF"))
+            gravity = Gravity.CENTER
+        }
+        veilContainer.addView(veilIconTv)
+        veilContainer.addView(veilTitleTv)
+        veilContainer.addView(veilHintTv)
+        card.addView(veilContainer)
+
+        val secretContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            visibility = if (veilUnlocked) View.VISIBLE else View.GONE
+        }
+
         var hasDecodedBitmap = false
         if (pngBase64.isNotEmpty()) {
             try {
@@ -1216,7 +1270,7 @@ object NativeOverlayRenderer {
                         scaleType = ImageView.ScaleType.FIT_CENTER
                         setPadding(0, dp(context, 12), 0, dp(context, 6))
                     }
-                    card.addView(imgView)
+                    secretContainer.addView(imgView)
                 }
             } catch (_: Exception) {}
         }
@@ -1228,7 +1282,7 @@ object NativeOverlayRenderer {
                 gravity = Gravity.CENTER
                 setPadding(0, dp(context, 10), 0, dp(context, 4))
             }
-            card.addView(emojiTv)
+            secretContainer.addView(emojiTv)
         }
 
         if (title.isNotEmpty()) {
@@ -1241,20 +1295,20 @@ object NativeOverlayRenderer {
                 maxWidth = dp(context, 280)
                 setPadding(0, dp(context, 6), 0, dp(context, 2))
             }
-            card.addView(titleTv)
+            secretContainer.addView(titleTv)
         }
 
-        if (resolvedBody.isNotEmpty()) {
+        if (resolvedBody.isNotEmpty() && resolvedBody != title) {
             val bodyTv = TextView(context).apply {
                 text = resolvedBody
-                textSize = 15.5f
+                textSize = 15f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(resolvedTextColor)
                 gravity = Gravity.CENTER
                 maxWidth = dp(context, 280)
                 setPadding(0, dp(context, 6), 0, dp(context, 4))
             }
-            card.addView(bodyTv)
+            secretContainer.addView(bodyTv)
         }
 
         val hintTv = TextView(context).apply {
@@ -1264,13 +1318,13 @@ object NativeOverlayRenderer {
             gravity = Gravity.CENTER
             setPadding(0, dp(context, 4), 0, dp(context, 6))
         }
-        card.addView(hintTv)
+        secretContainer.addView(hintTv)
 
         if (onSendReaction != null && senderDeviceId.isNotEmpty()) {
             val reactRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
-                setPadding(0, dp(context, 2), 0, dp(context, 2))
+                setPadding(0, dp(context, 2), 0, dp(context, 4))
             }
             val pills = listOf(
                 Triple("heart", "❤️", "#FF3D9A"),
@@ -1303,9 +1357,52 @@ object NativeOverlayRenderer {
                 }
                 reactRow.addView(btn)
             }
-            card.addView(reactRow)
+            secretContainer.addView(reactRow)
+
+            // 1-Tap Presence Status Reply Row
+            val statusRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                setPadding(0, dp(context, 4), 0, dp(context, 2))
+            }
+            val statusPills = listOf(
+                Triple("status_free", "🟢 آزادم", "#00FFA3"),
+                Triple("status_soon", "⏳ ۵ دقیقه", "#FFC857"),
+                Triple("status_busy", "🔴 پیش جمع", "#FF6B6B")
+            )
+            for ((idx, item) in statusPills.withIndex()) {
+                val (sKey, sLabel, hexCol) = item
+                val sCol = Color.parseColor(hexCol)
+                val sBtn = TextView(context).apply {
+                    text = sLabel
+                    textSize = 11f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(context, 8), dp(context, 5), dp(context, 8), dp(context, 5))
+                    background = GradientDrawable().apply {
+                        setColor(Color.argb(42, Color.red(sCol), Color.green(sCol), Color.blue(sCol)))
+                        cornerRadius = dp(context, 11).toFloat()
+                        setStroke(dp(context, 1), sCol)
+                    }
+                    setOnClickListener {
+                        backdropView.triggerBurst(rootFrame.width / 2f, rootFrame.height * 0.8f)
+                        onSendReaction(sKey)
+                    }
+                }
+                if (idx > 0) {
+                    statusRow.addView(View(context).apply {
+                        layoutParams = LinearLayout.LayoutParams(dp(context, 6), 1)
+                    })
+                }
+                statusRow.addView(sBtn)
+            }
+            if (isPresenceCheck || cloakMode != "open") {
+                secretContainer.addView(statusRow)
+            }
         }
 
+        card.addView(secretContainer)
         rootFrame.addView(card)
 
         val dismissAction = {
@@ -1326,6 +1423,18 @@ object NativeOverlayRenderer {
             timerBadge.text = if (paused) "⏸ ${remaining}s" else "${remaining}s"
         }
 
+        val revealVeilNow = {
+            if (!veilUnlocked) {
+                veilUnlocked = true
+                veilContainer.visibility = View.GONE
+                secretContainer.visibility = View.VISIBLE
+                styleTv.text = styleBadge
+                paused = true
+                timerBadge.text = "⏸ ${remaining}s"
+                backdropView.triggerShockwave()
+            }
+        }
+
         val gestureDetector = GestureDetector(
             context,
             object : GestureDetector.SimpleOnGestureListener() {
@@ -1336,7 +1445,15 @@ object NativeOverlayRenderer {
                     return true
                 }
 
+                override fun onLongPress(e: MotionEvent) {
+                    revealVeilNow()
+                }
+
                 override fun onDoubleTap(e: MotionEvent): Boolean {
+                    if (!veilUnlocked) {
+                        revealVeilNow()
+                        return true
+                    }
                     backdropView.triggerShockwave()
                     backdropView.triggerBurst(e.x, e.y)
                     paused = true
