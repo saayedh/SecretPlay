@@ -1,64 +1,89 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../controllers/game_controller.dart';
+import '../moto/moto_race_engine.dart';
 
 class GameLevelsScreen extends ConsumerWidget {
   const GameLevelsScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final gameNotifier = ref.read(gameProvider.notifier);
+    final selectedStage = ref.watch(motoSelectedStageProvider);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('SECTORS / LEVELS'),
+        title: const Text('CIRCUITS / STAGES'),
       ),
       body: SafeArea(
         child: GridView.builder(
           padding: const EdgeInsets.all(20),
           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: 3,
-            crossAxisSpacing: 16,
-            mainAxisSpacing: 16,
+            crossAxisSpacing: 14,
+            mainAxisSpacing: 14,
+            childAspectRatio: 0.92,
           ),
           itemCount: 15,
           itemBuilder: (context, index) {
-            final level = index + 1;
-            final isUnlocked = level <= 5;
+            final stage = index + 1;
+            final isUnlocked = stage <= MotoTrackTheme.circuits.length;
+            final theme =
+                isUnlocked ? MotoTrackTheme.forStage(stage) : null;
+            final accent = theme?.accentPrimary ?? Colors.white24;
+            final isCurrent = stage == selectedStage;
 
             return GestureDetector(
               onTap: isUnlocked
                   ? () {
-                      gameNotifier.startLevel(level);
+                      ref.read(motoSelectedStageProvider.notifier).state = stage;
                       Navigator.of(context).pop();
                     }
                   : null,
               child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
                 decoration: BoxDecoration(
                   color: isUnlocked
-                      ? const Color(0xFF1A1726)
+                      ? (isCurrent
+                          ? accent.withOpacity(0.16)
+                          : const Color(0xFF141828))
                       : Colors.white.withOpacity(0.04),
                   borderRadius: BorderRadius.circular(16),
                   border: Border.all(
                     color: isUnlocked
-                        ? const Color(0xFF00FFA3).withOpacity(0.5)
+                        ? (isCurrent ? accent : accent.withOpacity(0.42))
                         : Colors.white12,
+                    width: isCurrent ? 1.8 : 1.0,
                   ),
                 ),
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Icon(
-                      isUnlocked ? Icons.play_arrow_rounded : Icons.lock_outline,
-                      color: isUnlocked ? const Color(0xFF00FFA3) : Colors.white24,
-                      size: 32,
+                      isUnlocked
+                          ? Icons.two_wheeler_rounded
+                          : Icons.lock_outline_rounded,
+                      color: isUnlocked ? accent : Colors.white24,
+                      size: 28,
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Sector $level',
+                      'CIRCUIT ${stage.toString().padLeft(2, '0')}',
+                      textAlign: TextAlign.center,
                       style: TextStyle(
                         color: isUnlocked ? Colors.white : Colors.white38,
-                        fontWeight: FontWeight.bold,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 11,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      isUnlocked ? theme!.name : 'PRO LOCKED',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: isUnlocked ? accent : Colors.white24,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 9,
                       ),
                     ),
                   ],

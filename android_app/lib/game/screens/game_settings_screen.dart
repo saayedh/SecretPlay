@@ -1,19 +1,22 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../moto/moto_race_engine.dart';
 
-class GameSettingsScreen extends StatefulWidget {
+class GameSettingsScreen extends ConsumerStatefulWidget {
   const GameSettingsScreen({super.key});
 
   @override
-  State<GameSettingsScreen> createState() => _GameSettingsScreenState();
+  ConsumerState<GameSettingsScreen> createState() => _GameSettingsScreenState();
 }
 
-class _GameSettingsScreenState extends State<GameSettingsScreen> {
+class _GameSettingsScreenState extends ConsumerState<GameSettingsScreen> {
   bool _sfxEnabled = true;
-  bool _hapticsEnabled = true;
   bool _highFps = true;
 
   @override
   Widget build(BuildContext context) {
+    final hapticsEnabled = ref.watch(motoHapticsEnabledProvider);
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('ARCADE SETTINGS'),
@@ -35,8 +38,9 @@ class _GameSettingsScreenState extends State<GameSettingsScreen> {
               child: SwitchListTile(
                 secondary: const Icon(Icons.vibration, color: Color(0xFFFF007A)),
                 title: const Text('Haptic Feedback'),
-                value: _hapticsEnabled,
-                onChanged: (val) => setState(() => _hapticsEnabled = val),
+                value: hapticsEnabled,
+                onChanged: (val) =>
+                    ref.read(motoHapticsEnabledProvider.notifier).state = val,
               ),
             ),
             const SizedBox(height: 8),
@@ -51,7 +55,7 @@ class _GameSettingsScreenState extends State<GameSettingsScreen> {
             const SizedBox(height: 24),
             const Center(
               child: Text(
-                'FARHA Arcade Engine v2.4.0',
+                'FARHA Moto Engine',
                 style: TextStyle(color: Colors.white24, fontSize: 12),
               ),
             ),

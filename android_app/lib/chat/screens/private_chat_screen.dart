@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -97,6 +98,13 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
   StreamSubscription<int>? _rttSub;
   bool _showJumpToBottom = false;
   EphemeralChatMessage? _replyingToMessage;
+  EphemeralChatMessage? _editingMessage;
+  EphemeralChatMessage? _pinnedMessage;
+  bool _isSearching = false;
+  String _searchQuery = '';
+  final TextEditingController _searchController = TextEditingController();
+  bool _isPrivacyBlurActive = false;
+  final Set<String> _temporarilyRevealedIds = {};
   bool _isShowingIncomingCall = false;
   bool _showHeartbeatWave = false;
   GhostReactionMeta _activeReactionMeta = GhostReactionMeta.megaHeart;
@@ -152,6 +160,7 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
     _textController.removeListener(_syncHasTextState);
     _textController.clear();
     _textController.dispose();
+    _searchController.dispose();
     _inputFocusNode.dispose();
     _hasTextNotifier.dispose();
     _peerTypingNotifier.dispose();
@@ -408,6 +417,32 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
         _peerTypingResetTimer?.cancel();
         if (_peerTypingNotifier.value) {
           _peerTypingNotifier.value = false;
+        }
+        return;
+      } else if (signalType == 'msg_react') {
+        final targetId = payload['msgId'] as String?;
+        final emoji = payload['emoji'] as String?;
+        if (targetId != null &&
+            targetId.isNotEmpty &&
+            emoji != null &&
+            emoji.isNotEmpty) {
+          sessionNotifier.toggleReaction(targetId, emoji, actor: 'peer');
+        }
+        return;
+      } else if (signalType == 'msg_delete') {
+        final targetId = payload['msgId'] as String?;
+        if (targetId != null && targetId.isNotEmpty) {
+          sessionNotifier.removeMessageById(targetId);
+          if (mounted &&
+              (_pinnedMessage?.id == targetId ||
+                  _replyingToMessage?.id == targetId ||
+                  _editingMessage?.id == targetId)) {
+            setState(() {
+              if (_pinnedMessage?.id == targetId) _pinnedMessage = null;
+              if (_replyingToMessage?.id == targetId) _replyingToMessage = null;
+              if (_editingMessage?.id == targetId) _editingMessage = null;
+            });
+          }
         }
         return;
       } else if (signalType == 'stealth_ping') {
@@ -807,6 +842,19 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
       });
     }
     final hadFocus = _inputFocusNode.hasFocus;
+    final editingTarget = _editingMessage;
+    if (editingTarget != null) {
+      _textController.clear();
+      setState(() => _editingMessage = null);
+      if (hadFocus && mounted) {
+        _inputFocusNode.requestFocus();
+      }
+      await ref
+          .read(chatSessionProvider.notifier)
+          .sendEditedMessage(editingTarget.id, text);
+      return;
+    }
+
     _textController.clear();
     final flash = _sendNextTextAsFlash;
     final replyTarget = _replyingToMessage;
@@ -833,6 +881,82 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
       isFlashScreen: flash,
       burnAfterSeconds: _burnTimerSeconds,
     );
+  }
+
+  void _startReply(EphemeralChatMessage msg) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _editingMessage = null;
+      _replyingToMessage = msg;
+    });
+    _inputFocusNode.requestFocus();
+  }
+
+  void _startEdit(EphemeralChatMessage msg) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _replyingToMessage = null;
+      _editingMessage = msg;
+      _sendNextTextAsFlash = false;
+      _textController.text = msg.text;
+      _textController.selection =
+          TextSelection.collapsed(offset: msg.text.length);
+    });
+    _inputFocusNode.requestFocus();
+  }
+
+  void _toggleReaction(EphemeralChatMessage msg, String emoji) {
+    HapticFeedback.selectionClick();
+    ref
+        .read(chatSessionProvider.notifier)
+        .toggleReaction(msg.id, emoji, actor: 'me');
+    if (_myDeviceId == null) return;
+    final wsClient = ref.read(wsClientProvider);
+    wsClient.sendRaw({
+      'type': 'signal',
+      'version': 1,
+      'signalType': 'msg_react',
+      'msgId': msg.id,
+      'emoji': emoji,
+      'senderDeviceId': _myDeviceId,
+      'recipientDeviceId': _peerDeviceId ?? 'peer',
+      'sessionEpoch': wsClient.sessionEpoch ?? 'offline-room',
+      'encryptedPayload': '',
+      'iv': '',
+      'authTag': '',
+      'seq': 0,
+      'timestamp': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+
+  void _unsendForBoth(EphemeralChatMessage msg) {
+    HapticFeedback.mediumImpact();
+    ref.read(chatSessionProvider.notifier).removeMessageById(msg.id);
+    if (_pinnedMessage?.id == msg.id ||
+        _replyingToMessage?.id == msg.id ||
+        _editingMessage?.id == msg.id) {
+      setState(() {
+        if (_pinnedMessage?.id == msg.id) _pinnedMessage = null;
+        if (_replyingToMessage?.id == msg.id) _replyingToMessage = null;
+        if (_editingMessage?.id == msg.id) _editingMessage = null;
+      });
+    }
+    if (_myDeviceId == null) return;
+    final wsClient = ref.read(wsClientProvider);
+    wsClient.sendRaw({
+      'type': 'signal',
+      'version': 1,
+      'signalType': 'msg_delete',
+      'msgId': msg.id,
+      'senderDeviceId': _myDeviceId,
+      'recipientDeviceId': _peerDeviceId ?? 'peer',
+      'sessionEpoch': wsClient.sessionEpoch ?? 'offline-room',
+      'encryptedPayload': '',
+      'iv': '',
+      'authTag': '',
+      'seq': 0,
+      'timestamp': DateTime.now().millisecondsSinceEpoch,
+    });
   }
 
   void _cycleBurnTimer() {
@@ -1295,6 +1419,12 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
     final s = S(lang);
     final titleText = widget.activeContact?.alias ??
         (_activeToken.isNotEmpty ? _activeToken : 'FARHA');
+    final visibleMessages = (_isSearching && _searchQuery.trim().isNotEmpty)
+        ? messages
+            .where((m) =>
+                m.text.toLowerCase().contains(_searchQuery.trim().toLowerCase()))
+            .toList()
+        : messages;
 
     return CallbackShortcuts(
       bindings: {
@@ -1422,7 +1552,14 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                       GestureDetector(
                         onLongPress: _sendStealthOnlinePing,
                         child: IconButton(
-                          icon: const Icon(Icons.radar_rounded, color: Color(0xFFFFD60A)),
+                          visualDensity: VisualDensity.compact,
+                          style: IconButton.styleFrom(
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            minimumSize: const Size(34, 36),
+                          ),
+                          padding: EdgeInsets.zero,
+                          icon: const Icon(Icons.radar_rounded,
+                              color: Color(0xFFFFD60A), size: 20),
                           tooltip: s.tr(
                             'استودیو اعلام حضور امنیتی روی صفحه 📡 (نگه‌داشتن = پینگ سریع)',
                             'Stealth Screen Presence Studio 📡 (Hold = Fast Ping)',
@@ -1431,29 +1568,89 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                         ),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.call_rounded, color: Color(0xFF00FFA3)),
+                        visualDensity: VisualDensity.compact,
+                        style: IconButton.styleFrom(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          minimumSize: const Size(34, 36),
+                        ),
+                        padding: EdgeInsets.zero,
+                        icon: Icon(
+                          _isPrivacyBlurActive
+                              ? Icons.visibility_rounded
+                              : Icons.visibility_off_rounded,
+                          color: _isPrivacyBlurActive
+                              ? const Color(0xFF00FFA3)
+                              : Colors.white70,
+                          size: 20,
+                        ),
+                        tooltip: s.tr(
+                          'تار کردن پیام‌ها (ضد سرک‌کشیدن)',
+                          'Privacy Blur (Anti-Shoulder-Surf)',
+                        ),
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          setState(() {
+                            _isPrivacyBlurActive = !_isPrivacyBlurActive;
+                            if (!_isPrivacyBlurActive) {
+                              _temporarilyRevealedIds.clear();
+                            }
+                          });
+                        },
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        style: IconButton.styleFrom(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          minimumSize: const Size(34, 36),
+                        ),
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.call_rounded,
+                            color: Color(0xFF00FFA3), size: 20),
                         tooltip: s.tr('تماس صوتی', 'Voice Call'),
                         onPressed: _connectionStatus == ConnectionStatus.peerOnline
                             ? () => _startVoiceCall(video: false)
                             : null,
                       ),
                       IconButton(
-                        icon: const Icon(Icons.videocam_rounded, color: Color(0xFF00E5FF)),
+                        visualDensity: VisualDensity.compact,
+                        style: IconButton.styleFrom(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          minimumSize: const Size(34, 36),
+                        ),
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.videocam_rounded,
+                            color: Color(0xFF00E5FF), size: 20),
                         tooltip: s.tr('تماس تصویری', 'Video Call'),
                         onPressed: _connectionStatus == ConnectionStatus.peerOnline
                             ? () => _startVoiceCall(video: true)
                             : null,
                       ),
                       IconButton(
-                        icon: const Icon(Icons.shield_rounded, color: Color(0xFFFF453A)),
+                        visualDensity: VisualDensity.compact,
+                        style: IconButton.styleFrom(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          minimumSize: const Size(34, 36),
+                        ),
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.shield_rounded,
+                            color: Color(0xFFFF453A), size: 20),
                         tooltip: s.tr('قفل اضطراری فوری (بازگشت به بازی)', 'Instant Panic Lock'),
                         onPressed: _manualLockAndExit,
                       ),
                       PopupMenuButton<String>(
+                        padding: EdgeInsets.zero,
                         icon: const Icon(Icons.more_vert_rounded, color: Colors.white70),
                         color: const Color(0xFF171A26),
                         onSelected: (val) {
-                          if (val == 'clear_chat') {
+                          if (val == 'search') {
+                            setState(() {
+                              _isSearching = !_isSearching;
+                              if (!_isSearching) {
+                                _searchQuery = '';
+                                _searchController.clear();
+                              }
+                            });
+                          } else if (val == 'clear_chat') {
                             ref.read(chatSessionProvider.notifier).clearCurrentRoomHistoryPermanently();
                           } else if (val == 'lock') {
                             _manualLockAndExit();
@@ -1476,6 +1673,15 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                           }
                         },
                         itemBuilder: (_) => [
+                          PopupMenuItem(
+                            value: 'search',
+                            child: Text(
+                              _isSearching
+                                  ? s.tr('❌ بستن جستجو', '❌ Close Search')
+                                  : s.tr('🔍 جستجو در چت', '🔍 Search in Chat'),
+                              style: const TextStyle(color: Color(0xFF00E5FF)),
+                            ),
+                          ),
                           PopupMenuItem(
                             value: 'clear_chat',
                             child: Text(
@@ -1524,6 +1730,121 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                   ),
                   body: Column(
                     children: [
+                      // Search Strip — fixed keyed slot
+                      KeyedSubtree(
+                        key: const ValueKey('chat_search_slot'),
+                        child: !_isSearching
+                            ? const SizedBox.shrink()
+                            : Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 6),
+                                decoration: const BoxDecoration(
+                                  color: Color(0xFF0F1322),
+                                  border: Border(
+                                    bottom: BorderSide(color: Colors.white10),
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.search_rounded,
+                                        color: Color(0xFF00E5FF), size: 20),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: TextField(
+                                        controller: _searchController,
+                                        onChanged: (q) =>
+                                            setState(() => _searchQuery = q),
+                                        style: const TextStyle(
+                                            color: Colors.white, fontSize: 13.5),
+                                        decoration: InputDecoration(
+                                          isDense: true,
+                                          border: InputBorder.none,
+                                          hintText: s.tr(
+                                            'جستجو در پیام‌های این چت...',
+                                            'Search encrypted chat...',
+                                          ),
+                                          hintStyle: const TextStyle(
+                                              color: Colors.white38,
+                                              fontSize: 13),
+                                        ),
+                                      ),
+                                    ),
+                                    Text(
+                                      '${visibleMessages.length}/${messages.length}',
+                                      style: const TextStyle(
+                                        color: Color(0xFF00FFA3),
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    IconButton(
+                                      constraints: const BoxConstraints(
+                                          minWidth: 32, minHeight: 32),
+                                      padding: EdgeInsets.zero,
+                                      icon: const Icon(Icons.close_rounded,
+                                          color: Colors.white54, size: 18),
+                                      onPressed: () {
+                                        setState(() {
+                                          _isSearching = false;
+                                          _searchQuery = '';
+                                          _searchController.clear();
+                                        });
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
+                      ),
+
+                      // Pinned Message Banner — fixed keyed slot
+                      KeyedSubtree(
+                        key: const ValueKey('chat_pin_slot'),
+                        child: _pinnedMessage == null
+                            ? const SizedBox.shrink()
+                            : Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 14, vertical: 7),
+                                decoration: const BoxDecoration(
+                                  color: Color(0xFF13182B),
+                                  border: Border(
+                                    bottom: BorderSide(
+                                        color: Color(0xFFFFD60A), width: 1.0),
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.push_pin_rounded,
+                                        color: Color(0xFFFFD60A), size: 16),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        _pinnedMessage!.text.isNotEmpty
+                                            ? _pinnedMessage!.text
+                                                .replaceAll('\n', ' ')
+                                            : s.tr('پیام پین‌شده', 'Pinned message'),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                    InkWell(
+                                      onTap: () =>
+                                          setState(() => _pinnedMessage = null),
+                                      child: const Padding(
+                                        padding: EdgeInsets.all(4.0),
+                                        child: Icon(Icons.close_rounded,
+                                            color: Colors.white54, size: 16),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                      ),
+
                       // Messages List (keyed slot so sibling inserts NEVER shift TextField!)
                       Expanded(
                         key: const ValueKey('chat_messages_slot'),
@@ -1535,7 +1856,7 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                               colors: [Color(0xFF101322), Color(0xFF07080D)],
                             ),
                           ),
-                          child: messages.isEmpty
+                          child: visibleMessages.isEmpty
                               ? Center(
                                   child: Padding(
                                     padding: const EdgeInsets.all(28.0),
@@ -1551,18 +1872,25 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                                               color: const Color(0xFF00FFA3).withOpacity(0.35),
                                             ),
                                           ),
-                                          child: const Icon(
-                                            Icons.shield_moon_rounded,
-                                            color: Color(0xFF00FFA3),
+                                          child: Icon(
+                                            _isSearching && messages.isNotEmpty
+                                                ? Icons.search_off_rounded
+                                                : Icons.shield_moon_rounded,
+                                            color: const Color(0xFF00FFA3),
                                             size: 46,
                                           ),
                                         ),
                                         const SizedBox(height: 16),
                                         Text(
-                                          s.tr(
-                                            'گفتگوی کاملاً رمزنگاری‌شده و بدون تاریخچه',
-                                            'End-to-End Encrypted • Zero-Disk Vault',
-                                          ),
+                                          _isSearching && messages.isNotEmpty
+                                              ? s.tr(
+                                                  'نتیجه‌ای برای جستجو پیدا نشد',
+                                                  'No matching messages found',
+                                                )
+                                              : s.tr(
+                                                  'گفتگوی کاملاً رمزنگاری‌شده و بدون تاریخچه',
+                                                  'End-to-End Encrypted • Zero-Disk Vault',
+                                                ),
                                           textAlign: TextAlign.center,
                                           style: const TextStyle(
                                             color: Colors.white,
@@ -1571,17 +1899,18 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                                           ),
                                         ),
                                         const SizedBox(height: 8),
-                                        Text(
-                                          s.tr(
-                                            'پیام، استیکر، نقاشی نئونی یا ویس بفرستید — حتی اگر مخاطب آفلاین باشد در صف امن تحویل می‌ماند.',
-                                            'Send texts, stickers, neon sketches, or voice notes — even if your partner is offline.',
+                                        if (!(_isSearching && messages.isNotEmpty))
+                                          Text(
+                                            s.tr(
+                                              'پیام، استیکر، نقاشی نئونی یا ویس بفرستید — حتی اگر مخاطب آفلاین باشد در صف امن تحویل می‌ماند.',
+                                              'Send texts, stickers, neon sketches, or voice notes — even if your partner is offline.',
+                                            ),
+                                            textAlign: TextAlign.center,
+                                            style: const TextStyle(
+                                              color: Colors.white54,
+                                              fontSize: 12,
+                                            ),
                                           ),
-                                          textAlign: TextAlign.center,
-                                          style: const TextStyle(
-                                            color: Colors.white54,
-                                            fontSize: 12,
-                                          ),
-                                        ),
                                       ],
                                     ),
                                   ),
@@ -1595,9 +1924,9 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                                         horizontal: 14,
                                         vertical: 14,
                                       ),
-                                      itemCount: messages.length,
+                                      itemCount: visibleMessages.length,
                                       itemBuilder: (context, index) {
-                                        final m = messages[index];
+                                        final m = visibleMessages[index];
                                         return RepaintBoundary(
                                           key: ValueKey(m.id),
                                           child: _buildMessageBubble(m, s),
@@ -1765,50 +2094,77 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                         ),
                       ),
 
-                      // Quote-Reply Preview Strip — fixed keyed slot
+                      // Quote-Reply / Editing Preview Strip — fixed keyed slot
                       KeyedSubtree(
                         key: const ValueKey('chat_reply_preview_slot'),
-                        child: _replyingToMessage == null
+                        child: (_replyingToMessage == null &&
+                                _editingMessage == null)
                             ? const SizedBox.shrink()
                             : Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                          decoration: const BoxDecoration(
-                            color: Color(0xFF121626),
-                            border: Border(
-                              top: BorderSide(color: Color(0xFF00E5FF), width: 1.2),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.reply_rounded,
-                                  color: Color(0xFF00E5FF), size: 18),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  _replyingToMessage!.text.isNotEmpty
-                                      ? _replyingToMessage!.text
-                                          .replaceAll('\n', ' ')
-                                      : s.tr('رسانه / استیکر', 'Media / Sticker'),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: Colors.white70,
-                                    fontSize: 12.5,
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 14, vertical: 8),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF121626),
+                                  border: Border(
+                                    top: BorderSide(
+                                      color: _editingMessage != null
+                                          ? const Color(0xFF00FFA3)
+                                          : const Color(0xFF00E5FF),
+                                      width: 1.2,
+                                    ),
                                   ),
                                 ),
-                              ),
-                              InkWell(
-                                onTap: () =>
-                                    setState(() => _replyingToMessage = null),
-                                child: const Padding(
-                                  padding: EdgeInsets.all(4.0),
-                                  child: Icon(Icons.close_rounded,
-                                      color: Colors.white54, size: 18),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      _editingMessage != null
+                                          ? Icons.edit_rounded
+                                          : Icons.reply_rounded,
+                                      color: _editingMessage != null
+                                          ? const Color(0xFF00FFA3)
+                                          : const Color(0xFF00E5FF),
+                                      size: 18,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        _editingMessage != null
+                                            ? s.tr(
+                                                'در حال ویرایش: ${_editingMessage!.text.replaceAll('\n', ' ')}',
+                                                'Editing: ${_editingMessage!.text.replaceAll('\n', ' ')}',
+                                              )
+                                            : (_replyingToMessage!.text.isNotEmpty
+                                                ? _replyingToMessage!.text
+                                                    .replaceAll('\n', ' ')
+                                                : s.tr('رسانه / استیکر',
+                                                    'Media / Sticker')),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white70,
+                                          fontSize: 12.5,
+                                        ),
+                                      ),
+                                    ),
+                                    InkWell(
+                                      onTap: () {
+                                        setState(() {
+                                          if (_editingMessage != null) {
+                                            _editingMessage = null;
+                                            _textController.clear();
+                                          }
+                                          _replyingToMessage = null;
+                                        });
+                                      },
+                                      child: const Padding(
+                                        padding: EdgeInsets.all(4.0),
+                                        child: Icon(Icons.close_rounded,
+                                            color: Colors.white54, size: 18),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ],
-                          ),
-                        ),
                       ),
 
                       // Sleek Modern Input Bar — fixed keyed slot + dedicated FocusNode
@@ -2091,6 +2447,8 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
 
   void _showMessageActionsSheet(EphemeralChatMessage msg, S s) {
     HapticFeedback.mediumImpact();
+    const quickEmojis = ['❤️', '😂', '🔥', '👍', '😮', '🙏'];
+    final myReaction = msg.reactions['me'];
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: const Color(0xFF131626),
@@ -2105,6 +2463,38 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      for (final emoji in quickEmojis)
+                        GestureDetector(
+                          onTap: () {
+                            Navigator.of(sheetCtx).pop();
+                            _toggleReaction(msg, emoji);
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: myReaction == emoji
+                                  ? const Color(0xFF00E5FF).withOpacity(0.24)
+                                  : Colors.white.withOpacity(0.06),
+                              shape: BoxShape.circle,
+                              border: myReaction == emoji
+                                  ? Border.all(color: const Color(0xFF00E5FF))
+                                  : null,
+                            ),
+                            child: Text(
+                              emoji,
+                              style: const TextStyle(fontSize: 20),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const Divider(color: Colors.white10),
                 ListTile(
                   leading: const Icon(Icons.reply_rounded, color: Color(0xFF00E5FF)),
                   title: Text(
@@ -2113,7 +2503,35 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                   ),
                   onTap: () {
                     Navigator.of(sheetCtx).pop();
-                    setState(() => _replyingToMessage = msg);
+                    _startReply(msg);
+                  },
+                ),
+                if (msg.isMe && msg.contentType == ChatContentType.text)
+                  ListTile(
+                    leading: const Icon(Icons.edit_rounded, color: Color(0xFF00FFA3)),
+                    title: Text(
+                      s.tr('ویرایش پیام (رمزنگاری‌شده)', 'Edit message (E2EE)'),
+                      style: const TextStyle(color: Colors.white, fontSize: 14),
+                    ),
+                    onTap: () {
+                      Navigator.of(sheetCtx).pop();
+                      _startEdit(msg);
+                    },
+                  ),
+                ListTile(
+                  leading: const Icon(Icons.push_pin_rounded, color: Color(0xFFFFD60A)),
+                  title: Text(
+                    _pinnedMessage?.id == msg.id
+                        ? s.tr('برداشتن پین پیام', 'Unpin message')
+                        : s.tr('پین کردن در بالای چت', 'Pin message'),
+                    style: const TextStyle(color: Colors.white, fontSize: 14),
+                  ),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    setState(() {
+                      _pinnedMessage =
+                          _pinnedMessage?.id == msg.id ? null : msg;
+                    });
                   },
                 ),
                 if (msg.text.trim().isNotEmpty)
@@ -2145,6 +2563,18 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                     setState(() => _activeFlashHologram = msg);
                   },
                 ),
+                if (msg.isMe)
+                  ListTile(
+                    leading: const Icon(Icons.delete_sweep_rounded, color: Color(0xFFFF9F0A)),
+                    title: Text(
+                      s.tr('حذف برای هر دو طرف (Unsend)', 'Unsend for Both'),
+                      style: const TextStyle(color: Color(0xFFFF9F0A), fontSize: 14),
+                    ),
+                    onTap: () {
+                      Navigator.of(sheetCtx).pop();
+                      _unsendForBoth(msg);
+                    },
+                  ),
                 ListTile(
                   leading: const Icon(Icons.delete_outline_rounded, color: Color(0xFFFF453A)),
                   title: Text(
@@ -2181,16 +2611,94 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
     final isFlashCard =
         msg.contentType == ChatContentType.flashCard && msg.cardDataJson != null;
 
-    return Align(
+    final isBlurred =
+        _isPrivacyBlurActive && !_temporarilyRevealedIds.contains(msg.id);
+
+    Widget buildTextWithOptionalQuote() {
+      if (msg.text.startsWith('╭ ↩️ ') && msg.text.contains('\n')) {
+        final nlIdx = msg.text.indexOf('\n');
+        final quoteSnippet = msg.text.substring(5, nlIdx).trim();
+        final bodyText = msg.text.substring(nlIdx + 1);
+        return Column(
+          crossAxisAlignment:
+              msg.isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.black.withOpacity(0.28),
+                borderRadius: BorderRadius.circular(10),
+                border: const Border(
+                  left: BorderSide(color: Color(0xFF00E5FF), width: 3),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.reply_rounded,
+                      color: Color(0xFF00E5FF), size: 13),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      quoteSnippet,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Text(
+              bodyText,
+              style: const TextStyle(
+                  color: Colors.white, fontSize: 15, height: 1.35),
+            ),
+          ],
+        );
+      }
+      return Text(
+        msg.text,
+        style: const TextStyle(color: Colors.white, fontSize: 15, height: 1.35),
+      );
+    }
+
+    Widget maybeBlurContent(Widget child) {
+      if (!isBlurred) return child;
+      return GestureDetector(
+        onTap: () => setState(() => _temporarilyRevealedIds.add(msg.id)),
+        child: ImageFiltered(
+          imageFilter: ImageFilter.blur(sigmaX: 7, sigmaY: 7),
+          child: child,
+        ),
+      );
+    }
+
+    return Dismissible(
+      key: ValueKey('swipe_${msg.id}'),
+      direction: DismissDirection.startToEnd,
+      confirmDismiss: (_) async {
+        _startReply(msg);
+        return false;
+      },
+      background: Container(
+        alignment: AlignmentDirectional.centerStart,
+        padding: const EdgeInsetsDirectional.only(start: 20),
+        child: const Icon(
+          Icons.reply_rounded,
+          color: Color(0xFF00E5FF),
+          size: 24,
+        ),
+      ),
+      child: Align(
       alignment: msg.isMe ? Alignment.centerRight : Alignment.centerLeft,
       child: GestureDetector(
         onLongPress: () => _showMessageActionsSheet(msg, s),
-        onHorizontalDragEnd: (details) {
-          if ((details.primaryVelocity ?? 0).abs() > 260) {
-            HapticFeedback.selectionClick();
-            setState(() => _replyingToMessage = msg);
-          }
-        },
         child: Container(
         margin: const EdgeInsets.only(bottom: 10),
         constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
@@ -2445,9 +2953,50 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                 ),
               ],
             ] else ...[
-              Text(
-                msg.text,
-                style: const TextStyle(color: Colors.white, fontSize: 15, height: 1.35),
+              maybeBlurContent(buildTextWithOptionalQuote()),
+            ],
+
+            if (msg.reactions.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: () {
+                  final counts = <String, int>{};
+                  for (final emoji in msg.reactions.values) {
+                    counts[emoji] = (counts[emoji] ?? 0) + 1;
+                  }
+                  return counts.entries.map((entry) {
+                    final mine = msg.reactions['me'] == entry.key;
+                    return GestureDetector(
+                      onTap: () => _toggleReaction(msg, entry.key),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: mine
+                              ? const Color(0xFF00E5FF).withOpacity(0.24)
+                              : Colors.black.withOpacity(0.32),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: mine
+                                ? const Color(0xFF00E5FF)
+                                : Colors.white24,
+                          ),
+                        ),
+                        child: Text(
+                          entry.value > 1
+                              ? '${entry.key} ${entry.value}'
+                              : entry.key,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList();
+                }(),
               ),
             ],
 
@@ -2455,6 +3004,17 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (msg.isEdited) ...[
+                  Text(
+                    s.tr('ویرایش‌شده', 'edited'),
+                    style: const TextStyle(
+                      color: Colors.white60,
+                      fontSize: 9.5,
+                      fontStyle: FontStyle.italic,
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                ],
                 Text(
                   timeStr,
                   style: const TextStyle(color: Colors.white60, fontSize: 10),
@@ -2491,6 +3051,7 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
           ],
         ),
         ),
+      ),
       ),
     );
   }

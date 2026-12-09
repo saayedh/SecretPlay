@@ -41,6 +41,8 @@ class EphemeralChatMessage {
   final int timestamp;
   final bool isMe;
   final MessageDeliveryStatus status;
+  final Map<String, String> reactions;
+  final bool isEdited;
 
   EphemeralChatMessage({
     String? id,
@@ -64,16 +66,21 @@ class EphemeralChatMessage {
     required this.timestamp,
     required this.isMe,
     this.status = MessageDeliveryStatus.sending,
+    this.reactions = const {},
+    this.isEdited = false,
   }) : id = id ?? const Uuid().v4();
 
   EphemeralChatMessage copyWith({
+    String? text,
     MessageDeliveryStatus? status,
     int? expiresAtMs,
+    Map<String, String>? reactions,
+    bool? isEdited,
   }) {
     return EphemeralChatMessage(
       id: id,
       senderDeviceId: senderDeviceId,
-      text: text,
+      text: text ?? this.text,
       contentType: contentType,
       mediaBase64: mediaBase64,
       stickerId: stickerId,
@@ -92,6 +99,8 @@ class EphemeralChatMessage {
       timestamp: timestamp,
       isMe: isMe,
       status: status ?? this.status,
+      reactions: reactions ?? this.reactions,
+      isEdited: isEdited ?? this.isEdited,
     );
   }
 
@@ -112,11 +121,19 @@ class EphemeralChatMessage {
         'timestamp': timestamp,
         'isMe': isMe,
         'status': status.name,
+        if (reactions.isNotEmpty) 'reactions': reactions,
+        if (isEdited) 'isEdited': true,
       };
 
   factory EphemeralChatMessage.fromStorageJson(Map<String, dynamic> json) {
     final kindStr = json['contentType'] as String? ?? 'text';
     final statusStr = json['status'] as String? ?? 'relayed';
+    final rawReactions = json['reactions'];
+    final parsedReactions = rawReactions is Map
+        ? rawReactions.map(
+            (k, v) => MapEntry(k.toString(), v.toString()),
+          )
+        : const <String, String>{};
     return EphemeralChatMessage(
       id: json['id'] as String?,
       senderDeviceId: (json['senderDeviceId'] as String?) ?? 'peer',
@@ -140,6 +157,8 @@ class EphemeralChatMessage {
         (e) => e.name == statusStr,
         orElse: () => MessageDeliveryStatus.relayed,
       ),
+      reactions: parsedReactions,
+      isEdited: json['isEdited'] == true,
     );
   }
 

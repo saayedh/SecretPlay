@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 import '../cryptography/crypto_service.dart';
 import '../networking/websocket_client.dart';
 import '../security/auto_lock_service.dart';
@@ -255,6 +256,103 @@ class ChatSessionNotifier extends StateNotifier<List<EphemeralChatMessage>> {
 
   void removeMessageById(String msgId) {
     _setRoomState(state.where((m) => m.id != msgId).toList());
+  }
+
+  /// Toggles an emoji reaction for [actor] ('me' or 'peer') on [messageId].
+  void toggleReaction(
+    String messageId,
+    String emoji, {
+    required String actor,
+  }) {
+    var changed = false;
+    final next = [
+      for (final m in state)
+        if (m.id == messageId)
+          (() {
+            changed = true;
+            final updated = Map<String, String>.from(m.reactions);
+            if (updated[actor] == emoji) {
+              updated.remove(actor);
+            } else {
+              updated[actor] = emoji;
+            }
+            return m.copyWith(reactions: updated);
+          })()
+        else
+          m
+    ];
+    if (changed) _setRoomState(next);
+  }
+
+  /// Updates an existing message's text in-place and marks it as edited.
+  void applyRemoteEdit(String targetMessageId, String newText) {
+    var changed = false;
+    final next = [
+      for (final m in state)
+        if (m.id == targetMessageId)
+          (() {
+            changed = true;
+            return m.copyWith(text: newText, isEdited: true);
+          })()
+        else
+          m
+    ];
+    if (changed) _setRoomState(next);
+  }
+
+  /// Updates [targetMessageId] locally and dispatches an E2EE control edit packet.
+  Future<bool> sendEditedMessage(String targetMessageId, String newText) async {
+    final trimmed = newText.trim();
+    if (trimmed.isEmpty) return false;
+    applyRemoteEdit(targetMessageId, trimmed);
+    if (_peerPublicKeyBase64 == null || _myIdentityKeyPair == null) {
+      lastSendError = SendError.noPeerKey;
+      return false;
+    }
+    final rawEpoch = _wsClient.sessionEpoch;
+    final activeEpoch = (rawEpoch != null && rawEpoch.isNotEmpty)
+        ? rawEpoch
+        : 'offline-$_currentRoomToken';
+    try {
+      final controlPayload = jsonEncode({
+        '_spControl': 'edit',
+        'targetId': targetMessageId,
+        'text': trimmed,
+      });
+      final envelope = await _cryptoService.encryptMessage(
+        plaintext: controlPayload,
+        recipientPublicIdentityKeyBase64: _peerPublicKeyBase64!,
+        senderIdentityKeyPair: _myIdentityKeyPair!,
+        sessionEpoch: activeEpoch,
+      );
+      final controlMsgId = const Uuid().v4();
+      final wirePayload = <String, dynamic>{
+        'type': 'msg',
+        'version': 1,
+        'msgId': controlMsgId,
+        'senderDeviceId': _myDeviceId,
+        'recipientDeviceId': _peerDeviceId,
+        'sessionEpoch': activeEpoch,
+        'ciphertext': envelope.ciphertextBase64,
+        'iv': envelope.ivBase64,
+        'authTag': envelope.authTagBase64,
+        'ephemeralPubKey': envelope.ephemeralPubKeyBase64,
+        'seq': envelope.seq,
+        'signature': envelope.signatureBase64,
+        'timestamp': DateTime.now().millisecondsSinceEpoch,
+      };
+      final encodedFrame = jsonEncode(wirePayload);
+      _unackedEnvelopes[controlMsgId] = wirePayload;
+      _lastSentAt[controlMsgId] = DateTime.now().millisecondsSinceEpoch;
+      _persistOutbox();
+      _wsClient.sendEncoded(encodedFrame, type: 'msg');
+      lastSendError = null;
+      return true;
+    } catch (e) {
+      debugPrint('[Chat] E2EE edit encryption error: $e');
+      lastSendError = SendError.encryption;
+      return false;
+    }
   }
 
   /// Re-sends a message that previously failed (e.g. key not yet known, or it was too large).
@@ -545,6 +643,24 @@ class ChatSessionNotifier extends StateNotifier<List<EphemeralChatMessage>> {
       }
       if (decrypted == null) {
         throw lastErr ?? Exception('Decryption failed across all candidate epochs');
+      }
+
+      if (decrypted.startsWith('{"_spControl":')) {
+        try {
+          final ctrl = jsonDecode(decrypted) as Map<String, dynamic>;
+          if (ctrl['_spControl'] == 'edit') {
+            final targetId = ctrl['targetId'] as String?;
+            final newText = ctrl['text'] as String?;
+            if (targetId != null && newText != null) {
+              applyRemoteEdit(targetId, newText);
+            }
+            if (incomingMsgId != null) {
+              _seenMsgIds.add(incomingMsgId);
+              _sendReceipt(incomingMsgId);
+            }
+            return;
+          }
+        } catch (_) {}
       }
 
       final msg = EphemeralChatMessage.fromDecryptedPayload(
