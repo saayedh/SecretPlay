@@ -93,10 +93,13 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // Tapping ANY notification or external intent into MainActivity MUST NEVER expose
-        // an unlocked chat — unconditionally lock back to Cyber Circuit game cover!
-        pendingForceGameLock = false
-        securityMethodChannel?.invokeMethod("onForceGameLock", null)
+        // Tapping ANY notification or external intent while outside the app MUST NEVER expose
+        // an unlocked chat — lock back to Cyber Moto game cover.
+        // When already inside the app/chat (isAppInForeground == true), keep the user in chat!
+        if (!isAppInForeground) {
+            pendingForceGameLock = false
+            securityMethodChannel?.invokeMethod("onForceGameLock", null)
+        }
     }
 
     override fun onUserLeaveHint() {

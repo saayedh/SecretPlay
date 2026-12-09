@@ -97,6 +97,7 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
   StreamSubscription? _updateSub;
   StreamSubscription<int>? _rttSub;
   bool _showJumpToBottom = false;
+  int _unreadWhileScrolledUp = 0;
   EphemeralChatMessage? _replyingToMessage;
   EphemeralChatMessage? _editingMessage;
   EphemeralChatMessage? _pinnedMessage;
@@ -124,11 +125,13 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
     });
     _scrollController.addListener(() {
       if (!_scrollController.hasClients) return;
-      final distFromBottom = _scrollController.position.maxScrollExtent -
-          _scrollController.position.pixels;
-      final shouldShow = distFromBottom > 220;
+      final distFromBottom = _scrollController.position.pixels;
+      final shouldShow = distFromBottom > 180;
       if (shouldShow != _showJumpToBottom && mounted) {
-        setState(() => _showJumpToBottom = shouldShow);
+        setState(() {
+          _showJumpToBottom = shouldShow;
+          if (!shouldShow) _unreadWhileScrolledUp = 0;
+        });
       }
     });
     AutoLockService().addLockListener(_onAutoLock);
@@ -538,11 +541,14 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
   }
 
   void _scrollToBottom() {
-    Future.delayed(const Duration(milliseconds: 120), () {
+    if (_unreadWhileScrolledUp != 0 && mounted) {
+      setState(() => _unreadWhileScrolledUp = 0);
+    }
+    Future.delayed(const Duration(milliseconds: 60), () {
       if (_scrollController.hasClients) {
         _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 250),
+          0.0,
+          duration: const Duration(milliseconds: 220),
           curve: Curves.easeOut,
         );
       }
@@ -1919,6 +1925,7 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                                   children: [
                                     ListView.builder(
                                       controller: _scrollController,
+                                      reverse: true,
                                       cacheExtent: 640,
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 14,
@@ -1926,7 +1933,8 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                                       ),
                                       itemCount: visibleMessages.length,
                                       itemBuilder: (context, index) {
-                                        final m = visibleMessages[index];
+                                        final m = visibleMessages[
+                                            visibleMessages.length - 1 - index];
                                         return RepaintBoundary(
                                           key: ValueKey(m.id),
                                           child: _buildMessageBubble(m, s),
@@ -1937,14 +1945,52 @@ class _PrivateChatScreenState extends ConsumerState<PrivateChatScreen> {
                                       Positioned(
                                         right: 16,
                                         bottom: 12,
-                                        child: FloatingActionButton.small(
-                                          heroTag: 'chat_jump_bottom',
-                                          backgroundColor: const Color(0xFF171A26),
-                                          foregroundColor: const Color(0xFF00E5FF),
-                                          onPressed: _scrollToBottom,
-                                          child: const Icon(
-                                            Icons.keyboard_arrow_down_rounded,
-                                          ),
+                                        child: Stack(
+                                          clipBehavior: Clip.none,
+                                          children: [
+                                            FloatingActionButton.small(
+                                              heroTag: 'chat_jump_bottom',
+                                              backgroundColor:
+                                                  const Color(0xFF171A26),
+                                              foregroundColor:
+                                                  const Color(0xFF00E5FF),
+                                              onPressed: _scrollToBottom,
+                                              child: const Icon(
+                                                Icons
+                                                    .keyboard_arrow_down_rounded,
+                                              ),
+                                            ),
+                                            if (_unreadWhileScrolledUp > 0)
+                                              Positioned(
+                                                top: -6,
+                                                right: -4,
+                                                child: Container(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                    horizontal: 6,
+                                                    vertical: 2,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: const Color(
+                                                      0xFF00E5FF,
+                                                    ),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                      10,
+                                                    ),
+                                                  ),
+                                                  child: Text(
+                                                    '$_unreadWhileScrolledUp',
+                                                    style: const TextStyle(
+                                                      color: Colors.black,
+                                                      fontSize: 10,
+                                                      fontWeight:
+                                                          FontWeight.w800,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                          ],
                                         ),
                                       ),
                                   ],
