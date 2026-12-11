@@ -1,7 +1,7 @@
 name: secretplay
 description: "FARHA (فرها) - Private Holographic & Encrypted Application"
 publish_to: "none"
-version: 2.5.1+16
+version: 2.5.2+17
 
 environment:
   sdk: ">=3.2.0 <4.0.0"

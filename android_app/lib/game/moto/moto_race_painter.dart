@@ -377,13 +377,32 @@ class MotoRacePainter extends CustomPainter {
     );
 
     // Lower chassis
+    // Ground shadow beneath vehicle
+    canvas.drawOval(
+      Rect.fromCenter(
+        center: Offset(left + w * 0.5, top + h * 0.96),
+        width: w * 1.12,
+        height: max(4.0, h * 0.22),
+      ),
+      Paint()..color = Colors.black.withOpacity(0.55),
+    );
+
+    // Metallic body with 3D vertical shading
     final bodyRect = RRect.fromRectAndRadius(
       Rect.fromLTWH(left, top + h * 0.34, w, h * 0.62),
       Radius.circular(6 * scale),
     );
     canvas.drawRRect(
       bodyRect,
-      Paint()..color = const Color(0xFF151B2E),
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            const Color(0xFF28324E),
+            const Color(0xFF101524),
+          ],
+        ).createShader(bodyRect.outerRect),
     );
     canvas.drawRRect(
       bodyRect,
@@ -393,14 +412,25 @@ class MotoRacePainter extends CustomPainter {
         ..strokeWidth = max(1.0, 1.8 * scale),
     );
 
-    // Cabin / roof
+    // Cabin / tinted rear windshield
     final roofPath = Path()
       ..moveTo(left + w * 0.14, top + h * 0.36)
       ..lineTo(left + w * (isTruck ? 0.18 : 0.24), top)
       ..lineTo(left + w * (isTruck ? 0.82 : 0.76), top)
       ..lineTo(left + w * 0.86, top + h * 0.36)
       ..close();
-    canvas.drawPath(roofPath, Paint()..color = const Color(0xFF0B0E18));
+    canvas.drawPath(
+      roofPath,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            const Color(0xFF1E2942),
+            const Color(0xFF070A12),
+          ],
+        ).createShader(Rect.fromLTWH(left, top, w, h * 0.36)),
+    );
     canvas.drawPath(
       roofPath,
       Paint()
@@ -445,10 +475,32 @@ class MotoRacePainter extends CustomPainter {
     canvas.translate(bikeX, bikeY);
     canvas.rotate(engine.leanAngle * 0.24);
 
+    // Headlight beam cone projecting onto asphalt ahead
+    if (engine.status == MotoRaceStatus.racing) {
+      final beamPath = Path()
+        ..moveTo(-10, -42)
+        ..lineTo(-68, -220)
+        ..lineTo(68, -220)
+        ..lineTo(10, -42)
+        ..close();
+      canvas.drawPath(
+        beamPath,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.bottomCenter,
+            end: Alignment.topCenter,
+            colors: [
+              Colors.white.withOpacity(0.16),
+              Colors.white.withOpacity(0.0),
+            ],
+          ).createShader(const Rect.fromLTWH(-70, -220, 140, 180)),
+      );
+    }
+
     // Ground shadow beneath motorcycle
     canvas.drawOval(
-      Rect.fromCenter(center: const Offset(0, 14), width: 64, height: 18),
-      Paint()..color = Colors.black.withOpacity(0.68),
+      Rect.fromCenter(center: const Offset(0, 14), width: 68, height: 20),
+      Paint()..color = Colors.black.withOpacity(0.72),
     );
 
     // Nitro exhaust flames
@@ -511,7 +563,7 @@ class MotoRacePainter extends CustomPainter {
       );
     }
 
-    // Sculpted rear cyber fairing
+    // Sculpted rear superbike fairing with metallic gradient
     final fairingPath = Path()
       ..moveTo(-22, -26)
       ..lineTo(-10, -46)
@@ -522,7 +574,12 @@ class MotoRacePainter extends CustomPainter {
       ..close();
     canvas.drawPath(
       fairingPath,
-      Paint()..color = const Color(0xFF192138),
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFF2D395C), Color(0xFF111626)],
+        ).createShader(const Rect.fromLTWH(-22, -46, 44, 40)),
     );
     canvas.drawPath(
       fairingPath,
@@ -532,13 +589,25 @@ class MotoRacePainter extends CustomPainter {
         ..strokeWidth = 2.0,
     );
 
-    // Aggressive LED tail-light bar
+    // Aggressive LED tail-light bar + brake flare
+    if (engine.isBraking) {
+      canvas.drawCircle(
+        const Offset(0, -21),
+        18,
+        Paint()
+          ..color = const Color(0xFFFF1744).withOpacity(0.45)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10),
+      );
+    }
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         const Rect.fromLTWH(-12, -23, 24, 5),
         const Radius.circular(2.5),
       ),
-      Paint()..color = const Color(0xFFFF2A55),
+      Paint()
+        ..color = engine.isBraking
+            ? const Color(0xFFFF5277)
+            : const Color(0xFFFF2A55),
     );
 
     // Rider torso & leather jacket
